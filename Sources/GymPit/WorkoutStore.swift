@@ -433,12 +433,21 @@ final class WorkoutStore: ObservableObject {
         didSet {
             saveHistory()
             historicalExercisesCache.removeAll()
+            personalRecordBaselineCache.removeAll()
+            sortedHistoryCache = nil
         }
     }
     /// `historicalExercises(for:)` sorts and scans the whole history. It is
     /// called for every set row on every redraw, which made logging a set feel
     /// sluggish once the history had grown. Cleared whenever `history` changes.
     private var historicalExercisesCache: [String: [WorkoutSessionExercise]] = [:]
+    /// The four record values a set row compares itself against. Without this
+    /// every row walked all its historical sets four times over on every
+    /// redraw of the training screen.
+    private var personalRecordBaselineCache: [String: PersonalRecordBaseline] = [:]
+    /// The history in the order `historicalExercises(for:)` needs it. Sorting
+    /// it once beats sorting it again for every exercise on screen.
+    private var sortedHistoryCache: [WorkoutSession]?
     @Published private(set) var latestCompletedSession: WorkoutSession?
     @Published private(set) var pendingRoutineExercises: [Exercise] = []
     @Published private(set) var pendingRoutineSetExercises: [Exercise] = []
@@ -453,7 +462,9 @@ final class WorkoutStore: ObservableObject {
     private var isPersistScheduled = false
     private var hasPendingWrites = false
     private var isBridgeFullSyncInFlight = false
-    private var healthExportedSessionIDs: Set<UUID> = []
+    /// Published so the summary after a workout and the history detail can
+    /// show whether a session already reached Apple Health.
+    @Published private(set) var healthExportedSessionIDs: Set<UUID> = []
     private var healthExportSessionIDsInFlight: Set<UUID> = []
 
     var restRemainingSeconds: Int {
@@ -462,6 +473,21 @@ final class WorkoutStore: ObservableObject {
 
     var hasPendingRoutineChanges: Bool {
         !pendingRoutineExercises.isEmpty || !pendingRoutineSetExercises.isEmpty
+    }
+
+    /// Apple Health state for the screens that name the integration: the
+    /// Apple Health settings page, the summary after a workout, and the
+    /// history detail.
+    var isAppleHealthAvailable: Bool {
+        WorkoutHealthExporter.shared.isAvailable
+    }
+
+    var isAppleHealthConnected: Bool {
+        WorkoutHealthExporter.shared.isAuthorizedForAutomaticSave
+    }
+
+    func isSavedToAppleHealth(_ session: WorkoutSession) -> Bool {
+        healthExportedSessionIDs.contains(session.id)
     }
 
     init() {
@@ -1675,32 +1701,46 @@ final class WorkoutStore: ObservableObject {
     func personalRecordFlags(for set: ExerciseSet, in exercise: Exercise) -> PersonalRecordFlags {
         guard set.isLogged else { return PersonalRecordFlags() }
 
-        let historical = historicalExercises(for: exercise)
-        let historicalSets = historical.flatMap(\.sets)
+        let baseline = personalRecordBaseline(for: exercise)
         let setVolume = Double(set.reps) * set.weight
         let oneRepMax = set.weight * (1 + Double(max(0, set.reps)) / 30)
         let lastLoggedSetID = exercise.sets.last(where: \.isLogged)?.id
 
-        // In Teilschritten statt in einem Ausdruck: Hier treffen zwei
-        // Satztypen aufeinander, und der Typpruefer kapituliert daran.
-        let bestHistoricalVolume = historicalSets
-            .map { Double($0.repetitions) * $0.weightKilograms }
-            .max() ?? 0
-        let bestHistoricalWeight = historicalSets.map(\.weightKilograms).max() ?? 0
-        let bestHistoricalOneRepMax = historicalSets
-            .filter { $0.repetitions > 0 && $0.weightKilograms > 0 }
-            .map { $0.weightKilograms * (1 + Double($0.repetitions) / 30) }
-            .max() ?? 0
-        let bestHistoricalSessionVolume = historical.map(\.volume).max() ?? 0
-
         return PersonalRecordFlags(
-            setVolume: setVolume > 0 && setVolume > bestHistoricalVolume,
-            maxWeight: set.weight > 0 && set.weight > bestHistoricalWeight,
-            estimatedOneRepMax: oneRepMax > 0 && oneRepMax > bestHistoricalOneRepMax,
+            setVolume: setVolume > 0 && setVolume > baseline.setVolume,
+            maxWeight: set.weight > 0 && set.weight > baseline.weight,
+            estimatedOneRepMax: oneRepMax > 0 && oneRepMax > baseline.oneRepMax,
             sessionVolume: set.id == lastLoggedSetID
                 && exercise.volume > 0
-                && exercise.volume > bestHistoricalSessionVolume
+                && exercise.volume > baseline.sessionVolume
         )
+    }
+
+    /// The best values this exercise ever reached. One pass over the stored
+    /// sets, kept until the history changes.
+    private func personalRecordBaseline(for exercise: Exercise) -> PersonalRecordBaseline {
+        let key = historyCacheKey(for: exercise)
+        if let cached = personalRecordBaselineCache[key] {
+            return cached
+        }
+
+        var baseline = PersonalRecordBaseline()
+        for sessionExercise in historicalExercises(for: exercise) {
+            baseline.sessionVolume = max(baseline.sessionVolume, sessionExercise.volume)
+
+            for set in sessionExercise.sets {
+                baseline.setVolume = max(baseline.setVolume, Double(set.repetitions) * set.weightKilograms)
+                baseline.weight = max(baseline.weight, set.weightKilograms)
+
+                if set.repetitions > 0, set.weightKilograms > 0 {
+                    let oneRepMax = set.weightKilograms * (1 + Double(set.repetitions) / 30)
+                    baseline.oneRepMax = max(baseline.oneRepMax, oneRepMax)
+                }
+            }
+        }
+
+        personalRecordBaselineCache[key] = baseline
+        return baseline
     }
 
     func tickRestTimer() {
@@ -2227,22 +2267,34 @@ final class WorkoutStore: ObservableObject {
         }
     }
 
+    private func historyCacheKey(for exercise: Exercise) -> String {
+        "\(exercise.catalogID)|\(normalizedExerciseName(exercise.name))"
+    }
+
+    private var sortedHistory: [WorkoutSession] {
+        if let cached = sortedHistoryCache {
+            return cached
+        }
+
+        let sorted = history.sorted { $0.date < $1.date }
+        sortedHistoryCache = sorted
+        return sorted
+    }
+
     private func historicalExercises(for exercise: Exercise) -> [WorkoutSessionExercise] {
         let exerciseName = normalizedExerciseName(exercise.name)
-        let cacheKey = "\(exercise.catalogID)|\(exerciseName)"
+        let cacheKey = historyCacheKey(for: exercise)
 
         if let cached = historicalExercisesCache[cacheKey] {
             return cached
         }
 
-        let result = history
-            .sorted { $0.date < $1.date }
-            .compactMap { session in
-                session.exercises.first {
-                    $0.catalogID == exercise.catalogID ||
-                    (!exerciseName.isEmpty && normalizedExerciseName($0.name) == exerciseName)
-                }
+        let result = sortedHistory.compactMap { session in
+            session.exercises.first {
+                $0.catalogID == exercise.catalogID ||
+                (!exerciseName.isEmpty && normalizedExerciseName($0.name) == exerciseName)
             }
+        }
 
         historicalExercisesCache[cacheKey] = result
         return result

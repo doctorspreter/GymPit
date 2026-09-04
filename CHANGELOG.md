@@ -4,6 +4,32 @@
 
 ### Added
 
+- **Apple Health is visible in the app.** A card on the training screen names
+  the integration and says what GymPit writes; the settings have their own
+  "Apple Health" entry with the connection status, and a page that spells out
+  what is written (workout, duration, active calories, name, exercise
+  summary) and what is read (existing workouts, only to avoid duplicates).
+  Every stored workout shows its Apple Health state in the summary and in the
+  history detail. App Review rejected the first submission under guideline
+  2.5.1 because the HealthKit use was not recognisable in the interface.
+- **The muscle distribution can be read two ways.** Settings ▸ Training ▸
+  Muscle distribution switches between the share each group has in the planned
+  workout and how much of each group is already done. Groups at 0 % are left
+  out, and a switch under the selector brings them back.
+- **A third reading of the muscle distribution: exercises.** Settings ▸
+  Training ▸ Muscle distribution now also counts whole exercises instead of
+  sets. Every exercise counts once, for the group it works the most, so two leg
+  exercises next to one chest exercise read as 66.7 % legs and 33.3 % chest,
+  with no other group in the list.
+- **The exercise picker separates machines from free exercises.** A selector
+  above the catalogue switches between all entries, machines only, and free
+  exercises only. Both kinds used to sit in one list per muscle group, machines
+  first, which made the free exercises easy to miss when a routine was put
+  together.
+- **How HealthPit is installed is explained in the app.** Settings ▸ Data /
+  Interfaces ▸ Home Assistant says that HealthPit is a custom integration
+  installed through HACS and links to its repository. The hint disappears once
+  HealthPit is connected.
 - **38 Pilates and yoga exercises**, each with a MET value so calories can be
   worked out from body weight and duration.
 - **GymPit speaks HealthPit's identifiers.** A set now travels as
@@ -20,11 +46,37 @@
 
 ### Changed
 
+- **Less work per redraw on the training screen.** A set row compared itself
+  against four values that were recalculated from the whole history on every
+  redraw; they are now worked out once per exercise and kept until the history
+  changes. The history is also sorted once instead of once per exercise. The
+  three themed surface colours are built once as well — they came from a
+  dynamic `UIColor`, which hands back a new instance on every access, so a
+  background never compared equal to the one already on screen.
+- **Fewer calls out of the app after every change.** The Live Activity is kept
+  as a reference instead of asking ActivityKit for the running activities after
+  every change of the plan, and the watch only receives a state it does not
+  already have.
+- **Exercise pictures are trimmed on a small copy.** The border was found by
+  scanning all 518 400 pixels of the full image on the main thread, up to four
+  times over, the first time a picture appeared.
+- Apple Health moved out of "Daten / Schnittstellen" into its own settings
+  section; the old entry keeps a link to it and now lists only Home Assistant
+  and CSV.
+- The open exercise list during a workout is called "More open" and no longer
+  counts the exercise that is already on display above it. It read 15/15 while
+  one of the fifteen was open at the top of the screen.
 - **Equipment presets removed from the catalogue.** Seat, backrest, handle and
   range start empty. Before, adding an exercise copied a preset from the
   catalogue, and that number travelled to Home Assistant as if the user had
   set it — a sensor that always said "4". Only what is actually entered is
   sent now.
+
+### Fixed
+
+- The plus on an empty training plan does something. It was a decorative icon
+  next to "No workout put together yet", so the one obvious thing to tap did
+  nothing; it now opens the exercise picker, and the text below it says so.
 
 All notable changes to GymPit are documented in this file.
 

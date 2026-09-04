@@ -214,6 +214,26 @@ struct WorkoutPlan: Codable, Identifiable, Equatable {
         }
     }
 
+    /// Counts whole exercises instead of sets: every exercise adds one to the
+    /// group it works the most. Two leg exercises next to one chest exercise
+    /// read as 66.7 % legs and 33.3 % chest, and no other group shows up.
+    var muscleExerciseDistribution: [(category: DeviceCategory, completedSets: Double, plannedSets: Double)] {
+        var totals: [DeviceCategory: (completed: Double, planned: Double)] = [:]
+
+        for exercise in exercises {
+            guard let category = exercise.primaryMuscleCategory else { continue }
+            totals[category, default: (completed: 0, planned: 0)].planned += 1
+            if exercise.completedSetsCount > 0 {
+                totals[category, default: (completed: 0, planned: 0)].completed += 1
+            }
+        }
+
+        return DeviceCategory.allCases.compactMap { category in
+            guard let total = totals[category], total.planned > 0 else { return nil }
+            return (category: category, completedSets: total.completed, plannedSets: total.planned)
+        }
+    }
+
     private func aggregateMuscleDistribution(
         _ setCountsFor: (Exercise) -> (completed: Double, planned: Double)
     ) -> [(category: DeviceCategory, completedSets: Double, plannedSets: Double)] {
@@ -232,6 +252,42 @@ struct WorkoutPlan: Codable, Identifiable, Equatable {
             guard let total = totals[category], total.planned > 0 else { return nil }
             return (category: category, completedSets: total.completed, plannedSets: total.planned)
         }
+    }
+}
+
+/// What the muscle distribution on the training screen counts. "Planned" is
+/// the share each muscle group has in the workout as it is laid out, "progress"
+/// is how much of each group is already done, and "exercises" counts whole
+/// exercises rather than sets: each one lands in its main group only.
+enum MuscleDistributionMode: String, CaseIterable, Identifiable {
+    case planned
+    case progress
+    case exercises
+
+    static let storageKey = "gympit_muscle_distribution_mode"
+    /// Groups at 0 % are hidden unless this is switched on.
+    static let showsZeroSharesKey = "gympit_muscle_distribution_shows_zero"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .planned: "Geplant"
+        case .progress: "Fortschritt"
+        case .exercises: "Übungen"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .planned: "Anteil jeder Muskelgruppe am geplanten Training."
+        case .progress: "Anteil der Sätze, die in dieser Gruppe schon erledigt sind."
+        case .exercises: "Anteil der Übungen. Jede Übung zählt einmal für ihre Hauptmuskelgruppe."
+        }
+    }
+
+    static func value(for rawValue: String) -> MuscleDistributionMode {
+        MuscleDistributionMode(rawValue: rawValue) ?? .planned
     }
 }
 
@@ -541,6 +597,25 @@ struct Exercise: Codable, Identifiable, Equatable {
 
     var effectiveMuscleDistribution: [MuscleDistributionShare] {
         MuscleDistributionShare.shares(from: muscleWeights)
+    }
+
+    /// The one muscle group an exercise is counted for when it is counted as a
+    /// whole exercise instead of being split across its shares: the group with
+    /// the largest share. Ties fall back to the order the groups are listed in,
+    /// so the same exercise always lands in the same group.
+    var primaryMuscleCategory: DeviceCategory? {
+        let weights = muscleWeights.filter { $0.value > 0 }
+
+        guard !weights.isEmpty else {
+            return DeviceCategory.muscleCategories.contains(category) ? category : nil
+        }
+
+        return weights.max { lhs, rhs in
+            if lhs.value == rhs.value {
+                return DeviceCategory.orderIndex(of: lhs.key) > DeviceCategory.orderIndex(of: rhs.key)
+            }
+            return lhs.value < rhs.value
+        }?.key
     }
 
     var isDeviceBased: Bool {
@@ -946,6 +1021,15 @@ struct ExerciseTrendPoint: Identifiable, Equatable {
     let bestSetVolume: Double
 }
 
+/// The best values an exercise ever reached. A set row compares itself against
+/// these instead of walking the stored sets again.
+struct PersonalRecordBaseline {
+    var setVolume: Double = 0
+    var weight: Double = 0
+    var oneRepMax: Double = 0
+    var sessionVolume: Double = 0
+}
+
 struct PersonalRecordFlags: Equatable {
     var setVolume: Bool = false
     var maxWeight: Bool = false
@@ -1075,6 +1159,12 @@ enum DeviceCategory: String, Codable, CaseIterable, Identifiable {
 
     static var muscleCategories: [DeviceCategory] {
         [.chest, .back, .shoulders, .legs, .arms, .core, .cardio]
+    }
+
+    /// Position in `allCases`, used wherever two groups are equal and the
+    /// result still has to be the same on every run.
+    static func orderIndex(of category: DeviceCategory) -> Int {
+        allCases.firstIndex(of: category) ?? allCases.count
     }
 
     var iconName: String {

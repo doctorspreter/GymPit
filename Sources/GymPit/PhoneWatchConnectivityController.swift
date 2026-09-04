@@ -7,6 +7,13 @@ final class PhoneWatchConnectivityController: NSObject {
 
     weak var store: WorkoutStore?
 
+    /// The last state handed to the watch. The store publishes after every
+    /// change of the plan, and a good part of those leave the state the watch
+    /// already has untouched — sending it again costs a round trip for
+    /// nothing.
+    private var lastPublishedPlanData: Data?
+    private var lastPublishedRestEndDate: Date?
+
     private override init() {
         super.init()
     }
@@ -29,17 +36,22 @@ final class PhoneWatchConnectivityController: NSObject {
         guard session.activationState == .activated else { return }
         guard session.isPaired, session.isWatchAppInstalled else { return }
 
-        let payload = statePayload(plan: plan, restEndDate: restEndDate)
+        let planData = try? JSONEncoder().encode(plan)
+        guard planData != lastPublishedPlanData || restEndDate != lastPublishedRestEndDate else { return }
+        lastPublishedPlanData = planData
+        lastPublishedRestEndDate = restEndDate
+
+        let payload = statePayload(planData: planData, restEndDate: restEndDate)
         try? session.updateApplicationContext(payload)
         if session.isReachable {
             session.sendMessage(payload, replyHandler: nil, errorHandler: nil)
         }
     }
 
-    private func statePayload(plan: WorkoutPlan, restEndDate: Date?) -> [String: Any] {
+    private func statePayload(planData: Data?, restEndDate: Date?) -> [String: Any] {
         var payload: [String: Any] = ["type": "state"]
-        if let data = try? JSONEncoder().encode(plan) {
-            payload["planData"] = data
+        if let planData {
+            payload["planData"] = planData
         }
         if let restEndDate {
             payload["restEndTimestamp"] = restEndDate.timeIntervalSince1970

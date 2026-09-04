@@ -30,6 +30,12 @@ final class WorkoutHealthExporter {
 
     private init() {}
 
+    /// Apple Health is missing on some devices. The screens that name the
+    /// integration hide themselves instead of offering a button that fails.
+    var isAvailable: Bool {
+        HKHealthStore.isHealthDataAvailable()
+    }
+
     var isAuthorizedForAutomaticSave: Bool {
         guard HKHealthStore.isHealthDataAvailable() else { return false }
         return healthStore.authorizationStatus(for: HKObjectType.workoutType()) == .sharingAuthorized

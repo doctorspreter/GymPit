@@ -141,42 +141,39 @@ private enum AppDesign: String, CaseIterable, Identifiable {
 }
 
 private extension AppDesign {
+    // The three surface colours are built once per design. They come from
+    // `UIColor(dynamicProvider:)`, which returns a fresh instance on every
+    // call — a background rebuilt on each redraw therefore never compared
+    // equal to the one already on screen, and SwiftUI redid the work.
+    static let pageBackgrounds: [AppDesign: Color] = [
+        .ocean: adaptive(light: (0.93, 0.96, 1.0), dark: (0.02, 0.04, 0.07)),
+        .turquoise: adaptive(light: (0.90, 0.99, 0.97), dark: (0.01, 0.08, 0.08)),
+        .graphite: adaptive(light: (0.94, 0.94, 0.95), dark: (0.04, 0.04, 0.05)),
+        .forest: adaptive(light: (0.92, 0.98, 0.93), dark: (0.02, 0.07, 0.04)),
+        .amber: adaptive(light: (1.0, 0.96, 0.89), dark: (0.10, 0.06, 0.02)),
+        .violet: adaptive(light: (0.96, 0.93, 1.0), dark: (0.06, 0.03, 0.09)),
+        .rose: adaptive(light: (1.0, 0.93, 0.95), dark: (0.09, 0.03, 0.04))
+    ]
+
+    static let cardBackgrounds: [AppDesign: Color] = [
+        .ocean: adaptive(light: (0.985, 0.992, 1.0), dark: (0.07, 0.10, 0.15)),
+        .turquoise: adaptive(light: (0.965, 1.0, 0.99), dark: (0.04, 0.13, 0.13)),
+        .graphite: adaptive(light: (1.0, 1.0, 1.0), dark: (0.10, 0.10, 0.11)),
+        .forest: adaptive(light: (0.97, 1.0, 0.97), dark: (0.05, 0.11, 0.06)),
+        .amber: adaptive(light: (1.0, 0.985, 0.95), dark: (0.14, 0.09, 0.04)),
+        .violet: adaptive(light: (0.99, 0.97, 1.0), dark: (0.10, 0.06, 0.14)),
+        .rose: adaptive(light: (1.0, 0.97, 0.98), dark: (0.14, 0.06, 0.08))
+    ]
+
+    static let graphiteSecondaryCardBackground: Color =
+        adaptive(light: (0.92, 0.92, 0.94), dark: (0.16, 0.16, 0.18))
+
     var pageBackground: Color {
-        switch self {
-        case .ocean:
-            adaptive(light: (0.93, 0.96, 1.0), dark: (0.02, 0.04, 0.07))
-        case .turquoise:
-            adaptive(light: (0.90, 0.99, 0.97), dark: (0.01, 0.08, 0.08))
-        case .graphite:
-            adaptive(light: (0.94, 0.94, 0.95), dark: (0.04, 0.04, 0.05))
-        case .forest:
-            adaptive(light: (0.92, 0.98, 0.93), dark: (0.02, 0.07, 0.04))
-        case .amber:
-            adaptive(light: (1.0, 0.96, 0.89), dark: (0.10, 0.06, 0.02))
-        case .violet:
-            adaptive(light: (0.96, 0.93, 1.0), dark: (0.06, 0.03, 0.09))
-        case .rose:
-            adaptive(light: (1.0, 0.93, 0.95), dark: (0.09, 0.03, 0.04))
-        }
+        Self.pageBackgrounds[self] ?? Color(.systemGroupedBackground)
     }
 
     var cardBackground: Color {
-        switch self {
-        case .ocean:
-            adaptive(light: (0.985, 0.992, 1.0), dark: (0.07, 0.10, 0.15))
-        case .turquoise:
-            adaptive(light: (0.965, 1.0, 0.99), dark: (0.04, 0.13, 0.13))
-        case .graphite:
-            adaptive(light: (1.0, 1.0, 1.0), dark: (0.10, 0.10, 0.11))
-        case .forest:
-            adaptive(light: (0.97, 1.0, 0.97), dark: (0.05, 0.11, 0.06))
-        case .amber:
-            adaptive(light: (1.0, 0.985, 0.95), dark: (0.14, 0.09, 0.04))
-        case .violet:
-            adaptive(light: (0.99, 0.97, 1.0), dark: (0.10, 0.06, 0.14))
-        case .rose:
-            adaptive(light: (1.0, 0.97, 0.98), dark: (0.14, 0.06, 0.08))
-        }
+        Self.cardBackgrounds[self] ?? Color(.secondarySystemGroupedBackground)
     }
 
     var secondaryCardBackground: Color {
@@ -184,7 +181,7 @@ private extension AppDesign {
         case .ocean, .turquoise, .forest, .amber, .violet, .rose:
             accentColor.opacity(0.10)
         case .graphite:
-            adaptive(light: (0.92, 0.92, 0.94), dark: (0.16, 0.16, 0.18))
+            Self.graphiteSecondaryCardBackground
         }
     }
 
@@ -208,7 +205,7 @@ private extension AppDesign {
         accentColor.opacity(0.12)
     }
 
-    private func adaptive(light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> Color {
+    private static func adaptive(light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> Color {
         Color(UIColor { traits in
             let values = traits.userInterfaceStyle == .dark ? dark : light
             return UIColor(red: values.0, green: values.1, blue: values.2, alpha: 1)
@@ -484,9 +481,11 @@ private struct TrainingView: View {
     @AppStorage("gympit_app_design") private var appDesignRawValue = AppDesign.ocean.rawValue
     @AppStorage(AppLanguage.storageKey) private var appLanguageRawValue = AppLanguage.system.rawValue
     @AppStorage("gympit_trainer_enabled") private var isTrainerEnabled = false
+    @AppStorage("gympit_apple_health_hint_dismissed") private var isAppleHealthHintDismissed = false
     @State private var completedSummarySession: WorkoutSession?
     @State private var lastPresentedSummaryID: UUID?
     @State private var isAddingExerciseDuringWorkout = false
+    @State private var isAddingExerciseToPlan = false
     @State private var isAddingManualWorkout = false
 
     var body: some View {
@@ -501,9 +500,13 @@ private struct TrainingView: View {
                             .id("trainingTop")
                     }
 
+                    appleHealthHintSection
+
                     if store.plan.exercises.isEmpty {
                         Section {
-                            EmptyPlanView()
+                            EmptyPlanView {
+                                isAddingExerciseToPlan = true
+                            }
                         }
                     } else if !store.plan.isWorkoutStarted {
                         if let session = store.latestCompletedSession {
@@ -587,12 +590,66 @@ private struct TrainingView: View {
                     }
                 }
             }
+            .sheet(isPresented: $isAddingExerciseToPlan) {
+                NavigationStack {
+                    AddExerciseView()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(appLanguage.ui("Fertig")) {
+                                    isAddingExerciseToPlan = false
+                                }
+                            }
+                        }
+                }
+            }
             .sheet(isPresented: $isAddingManualWorkout) {
                 NavigationStack {
                     ManualWorkoutEntryView()
                 }
             }
             .buttonBorderShape(.roundedRectangle(radius: AppLayout.cornerRadius))
+        }
+    }
+
+    /// Names the Apple Health integration on the first screen of the app so
+    /// it is not buried in the settings. Disappears once Apple Health is
+    /// connected or the hint is dismissed.
+    @ViewBuilder
+    private var appleHealthHintSection: some View {
+        if !store.plan.isWorkoutStarted,
+           store.isAppleHealthAvailable,
+           !store.isAppleHealthConnected,
+           !isAppleHealthHintDismissed {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label(appLanguage.ui("Apple Health"), systemImage: "heart.text.square")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+
+                    Text(appLanguage.ui("GymPit sichert jedes abgeschlossene Training als Workout in Apple Health, mit Dauer und aktiven Kalorien."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            Haptics.tap()
+                            store.connectAppleHealth()
+                        } label: {
+                            Text(appLanguage.ui("Verbinden"))
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        Button {
+                            isAppleHealthHintDismissed = true
+                        } label: {
+                            Text(appLanguage.ui("Später"))
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
         }
     }
 
@@ -660,7 +717,10 @@ private struct TrainingView: View {
             }
             .buttonStyle(.pressable)
         } header: {
-            GroupLabel(title: "\(appLanguage.ui("Offen")) (\(store.plan.openExercises.count)/\(store.plan.exercises.count))")
+            // The exercise that is open at the top of the screen is already on
+            // display, so the list below it — and its count — is about what is
+            // still waiting behind it.
+            GroupLabel(title: "\(appLanguage.ui("Weitere offene")) (\(remainingAfterActive.count)/\(store.plan.exercises.count))")
         }
     }
 
@@ -722,6 +782,8 @@ private struct SettingsView: View {
     @AppStorage("gympit_app_design") private var appDesignRawValue = AppDesign.ocean.rawValue
     @AppStorage(WeightUnit.storageKey) private var weightUnitRawValue = WeightUnit.kilograms.rawValue
     @AppStorage(AppLanguage.storageKey) private var appLanguageRawValue = AppLanguage.system.rawValue
+    @AppStorage(MuscleDistributionMode.storageKey) private var muscleDistributionModeRawValue = MuscleDistributionMode.planned.rawValue
+    @AppStorage(MuscleDistributionMode.showsZeroSharesKey) private var showsZeroMuscleShares = false
     @AppStorage(GymPitBridgeSettings.baseURLKey) private var bridgeBaseURL = ""
     @AppStorage(GymPitBridgeSettings.localHostKey) private var bridgeLocalHost = ""
     @AppStorage(GymPitBridgeSettings.localPortKey) private var bridgeLocalPort = HealthpitAPI.defaultPort
@@ -735,6 +797,8 @@ private struct SettingsView: View {
     @State private var bridgeHomeAssistantToken = ""
     @State private var bridgeConnectionStatus = ""
     @State private var isBridgeConnected = false
+    /// Where the HealthPit integration is installed from.
+    private let healthPitRepositoryURL = "https://github.com/doctorspreter/HealthPit"
     @State private var isConnectingBridge = false
     @State private var csvExportItem: CSVExportItem?
     @State private var isImportingCSV = false
@@ -792,11 +856,29 @@ private struct SettingsView: View {
                             icon: "externaldrive.connected.to.line.below",
                             tint: .teal,
                             title: appLanguage.ui("Daten / Schnittstellen"),
-                            subtitle: appLanguage.ui("Health, Home Assistant, CSV")
+                            subtitle: appLanguage.ui("Home Assistant, CSV")
                         )
                     }
                 } header: {
                     GroupLabel(title: appLanguage.ui("App und Daten"))
+                }
+
+                // Apple Health gets its own entry instead of hiding inside
+                // "Daten / Schnittstellen": the HealthKit integration has to be
+                // recognisable in the app itself, not only in the Health app.
+                Section {
+                    NavigationLink {
+                        appleHealthSettingsForm
+                    } label: {
+                        SettingsNavRow(
+                            icon: "heart.text.square",
+                            tint: .pink,
+                            title: appLanguage.ui("Apple Health"),
+                            subtitle: appleHealthStatusText
+                        )
+                    }
+                } header: {
+                    GroupLabel(title: appLanguage.ui("Gesundheit"))
                 }
 
                 Section {
@@ -951,37 +1033,27 @@ private struct SettingsView: View {
             }
 
             Section(appLanguage.ui("Apple Health")) {
-                Button {
-                    store.connectAppleHealth()
+                NavigationLink {
+                    appleHealthSettingsForm
                 } label: {
-                    Label(appLanguage.ui("Apple Health verbinden"), systemImage: "heart.text.square")
+                    Label(appLanguage.ui("Apple Health"), systemImage: "heart.text.square")
                 }
 
-                Button {
-                    store.exportAllHistoricSessionsToHealth()
-                } label: {
-                    if store.isHealthExportInProgress {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text(appLanguage.ui("Übertragung läuft..."))
-                        }
-                    } else {
-                        Label(appLanguage.ui("Alle alten Workouts übertragen"), systemImage: "arrow.triangle.2.circlepath")
-                    }
-                }
-                .disabled(store.history.isEmpty || store.isHealthExportInProgress)
-
-                if !store.healthExportStatus.isIdle {
-                    Text(store.healthExportStatus.text)
-                        .font(.footnote)
-                        .foregroundStyle(store.healthExportStatus.isError ? Color.red : Color.secondary)
-                }
+                Text(appLanguage.ui("Abgeschlossene Trainings gehen als Workout nach Apple Health, sobald du die Freigabe erteilst."))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
 
             Section(appLanguage.ui("Home Assistant")) {
                 Text(appLanguage.ui("GymPit sendet direkt an Home Assistant. Dort muss die Integration HealthPit eingerichtet sein. Der Long-Lived Access Token stammt aus deinem Home-Assistant-Profil und ist die gesamte Anmeldung."))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+
+                // Only worth reading before the first connection: once
+                // HealthPit answers, the integration is obviously installed.
+                if !isBridgeConnected {
+                    healthPitInstallationHint
+                }
 
                 TextField(appLanguage.ui("Lokale Adresse"), text: $bridgeLocalHost)
                     .textInputAutocapitalization(.never)
@@ -1039,6 +1111,101 @@ private struct SettingsView: View {
         .themedPageBackground()
     }
 
+    /// How HealthPit gets into Home Assistant. It is a custom integration, not
+    /// something that ships with Home Assistant, so without this the address
+    /// and token fields above have nothing to talk to.
+    private var healthPitInstallationHint: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(appLanguage.ui("HealthPit ist eine eigene Home-Assistant-Integration. Installiere sie über HACS: Repository als benutzerdefiniertes Repository hinzufügen, HealthPit installieren, Home Assistant neu starten und HealthPit unter Geräte & Dienste einrichten."))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            if let url = URL(string: healthPitRepositoryURL) {
+                Link(destination: url) {
+                    Label(appLanguage.ui("HealthPit auf GitHub öffnen"), systemImage: "arrow.up.right.square")
+                        .font(.footnote.weight(.semibold))
+                }
+            }
+
+            Text(healthPitRepositoryURL)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// Apple Health has a page of its own so the HealthKit integration is
+    /// named on a screen that says what GymPit writes and reads. App Review
+    /// requires that to be visible inside the app.
+    private var appleHealthSettingsForm: some View {
+        Form {
+            Section {
+                Label(appLanguage.ui("Apple Health"), systemImage: "heart.text.square")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+
+                Text(appLanguage.ui("GymPit schreibt jedes abgeschlossene Krafttraining als Workout nach Apple Health: Dauer, aktive Kalorien, Trainingsname und eine Übersicht der Übungen."))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                Text(appLanguage.ui("GymPit liest Workouts aus Apple Health nur, um dasselbe Training nicht doppelt zu speichern."))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                SettingsValueRow(title: appLanguage.ui("Status"), value: appleHealthStatusText)
+            }
+
+            Section {
+                Button {
+                    store.connectAppleHealth()
+                } label: {
+                    Label(appLanguage.ui("Apple Health verbinden"), systemImage: "heart.text.square")
+                }
+                .disabled(!store.isAppleHealthAvailable)
+
+                Button {
+                    store.exportAllHistoricSessionsToHealth()
+                } label: {
+                    if store.isHealthExportInProgress {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text(appLanguage.ui("Übertragung läuft..."))
+                        }
+                    } else {
+                        Label(appLanguage.ui("Alle alten Workouts übertragen"), systemImage: "arrow.triangle.2.circlepath")
+                    }
+                }
+                .disabled(!store.isAppleHealthAvailable || store.history.isEmpty || store.isHealthExportInProgress)
+
+                if !store.healthExportStatus.isIdle {
+                    Text(store.healthExportStatus.text)
+                        .font(.footnote)
+                        .foregroundStyle(store.healthExportStatus.isError ? Color.red : Color.secondary)
+                }
+            } footer: {
+                Text(appLanguage.ui("Die Freigabe erteilst du in Apple Health und kannst sie dort jederzeit wieder entziehen: Health-App, Profil, Apps und Dienste, GymPit."))
+            }
+
+            if !store.isAppleHealthAvailable {
+                Section {
+                    Text(appLanguage.ui("Apple Health ist auf diesem Gerät nicht verfügbar."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle(appLanguage.ui("Apple Health"))
+        .themedPageBackground()
+    }
+
+    private var appleHealthStatusText: String {
+        guard store.isAppleHealthAvailable else { return appLanguage.ui("Nicht verfügbar") }
+        return store.isAppleHealthConnected
+            ? appLanguage.ui("Verbunden")
+            : appLanguage.ui("Nicht verbunden")
+    }
+
     private var trainingSettingsForm: some View {
         Form {
             Section(appLanguage.ui("Kalorien")) {
@@ -1054,6 +1221,26 @@ private struct SettingsView: View {
                 Stepper(value: $defaultRestSeconds, in: 30...300, step: 15) {
                     SettingsValueRow(title: appLanguage.ui("Standardpause"), value: "\(defaultRestSeconds) s")
                 }
+            }
+
+            Section(appLanguage.ui("Muskelverteilung")) {
+                Picker(appLanguage.ui("Anzeige"), selection: $muscleDistributionModeRawValue) {
+                    ForEach(MuscleDistributionMode.allCases) { mode in
+                        Text(appLanguage.ui(mode.title)).tag(mode.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Text(appLanguage.ui(muscleDistributionMode.explanation))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                Toggle(appLanguage.ui("Muskelgruppen mit 0 % anzeigen"), isOn: $showsZeroMuscleShares)
+                    .tint(currentDesign.accentColor)
+
+                Text(appLanguage.ui("Ohne diesen Schalter bleiben Gruppen ohne Anteil ausgeblendet."))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
 
             Section(appLanguage.ui("Kalorienformel")) {
@@ -1298,6 +1485,10 @@ private struct SettingsView: View {
 
     private var weightUnit: WeightUnit {
         WeightUnit.value(for: weightUnitRawValue)
+    }
+
+    private var muscleDistributionMode: MuscleDistributionMode {
+        MuscleDistributionMode.value(for: muscleDistributionModeRawValue)
     }
 
     private var currentDesign: AppDesign {
@@ -2867,6 +3058,18 @@ private extension ManualWorkoutDraftExercise {
     }
 }
 
+/// Whether a single workout reached Apple Health. Used by the summary after a
+/// training and by the history detail, so the HealthKit integration is visible
+/// where the data is shown and not only in the settings.
+@MainActor
+private func appleHealthStateText(for session: WorkoutSession, store: WorkoutStore, language: AppLanguage) -> String {
+    guard store.isAppleHealthAvailable else { return language.ui("Nicht verfügbar") }
+    if store.isSavedToAppleHealth(session) { return language.ui("Gespeichert") }
+    return store.isAppleHealthConnected
+        ? language.ui("Wird übertragen")
+        : language.ui("Nicht verbunden")
+}
+
 private struct SessionDetailView: View {
     @EnvironmentObject private var store: WorkoutStore
     @AppStorage(AppLanguage.storageKey) private var appLanguageRawValue = AppLanguage.system.rawValue
@@ -2908,6 +3111,13 @@ private struct SessionDetailView: View {
                         .monospacedDigit()
                 } label: {
                     Label(appLanguage.ui("Sätze"), systemImage: "checklist")
+                }
+
+                LabeledContent {
+                    Text(appleHealthStateText(for: session, store: store, language: appLanguage))
+                        .foregroundStyle(.secondary)
+                } label: {
+                    Label(appLanguage.ui("Apple Health"), systemImage: "heart.text.square")
                 }
 
                 if !session.notes.isEmpty {
@@ -3194,6 +3404,33 @@ private extension DeviceCategory {
     }
 }
 
+/// Splits the catalog into machines and free exercises. Without it both kinds
+/// sit in one list per muscle group, machines first, and the free exercises are
+/// easy to miss.
+private enum AddExerciseFilter: String, CaseIterable, Identifiable {
+    case all = "Alle"
+    case devices = "Geräte"
+    case exercises = "Freie Übungen"
+
+    var id: String { rawValue }
+
+    var helpText: String {
+        switch self {
+        case .all: "Geräte und freie Übungen zusammen."
+        case .devices: "Nur Maschinen, Kabelzüge und Cardiogeräte."
+        case .exercises: "Nur Übungen ohne Gerät: Körpergewicht, Kurzhantel, Langhantel, Kettlebell."
+        }
+    }
+
+    func matches(_ item: ExerciseCatalogItem) -> Bool {
+        switch self {
+        case .all: true
+        case .devices: item.kind == .device
+        case .exercises: item.kind == .exercise
+        }
+    }
+}
+
 private struct AddExerciseView: View {
     @EnvironmentObject private var store: WorkoutStore
     @AppStorage(AppLanguage.storageKey) private var appLanguageRawValue = AppLanguage.system.rawValue
@@ -3202,6 +3439,7 @@ private struct AddExerciseView: View {
     @State private var addedExerciseID: String?
     @State private var addedExerciseName: String?
     @State private var itemToConfigure: ExerciseCatalogItem?
+    @State private var filter: AddExerciseFilter = .all
 
     var body: some View {
         List {
@@ -3210,6 +3448,21 @@ private struct AddExerciseView: View {
                     Label("\(addedExerciseName) \(appLanguage.ui("hinzugefügt"))", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                 }
+            }
+
+            // Every category lists its machines first, so the free exercises
+            // sat at the bottom of a very long list and read as missing.
+            Section {
+                Picker(appLanguage.ui("Auswahl"), selection: $filter) {
+                    ForEach(AddExerciseFilter.allCases) { filter in
+                        Text(appLanguage.ui(filter.rawValue)).tag(filter)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Text(appLanguage.ui(filter.helpText))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
 
             Section {
@@ -3254,6 +3507,13 @@ private struct AddExerciseView: View {
                 }
             }
 
+            if !hasMatchingCatalogItems {
+                Section {
+                    Text(appLanguage.ui("Keine Übung gefunden."))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             ForEach(DeviceCategory.allCases) { category in
                 let items = filteredItems(for: category)
                 if !items.isEmpty {
@@ -3281,13 +3541,17 @@ private struct AddExerciseView: View {
     }
 
     private func filteredItems(for category: DeviceCategory) -> [ExerciseCatalogItem] {
-        let items = ExerciseCatalog.all.filter { $0.category == category }
+        let items = ExerciseCatalog.all.filter { $0.category == category && filter.matches($0) }
         guard !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return items }
         return items.filter {
             $0.localizedName(language: appLanguage).localizedCaseInsensitiveContains(searchText) ||
             $0.name.localizedCaseInsensitiveContains(searchText) ||
             $0.device.machineName.localizedCaseInsensitiveContains(searchText)
         }
+    }
+
+    private var hasMatchingCatalogItems: Bool {
+        DeviceCategory.allCases.contains { !filteredItems(for: $0).isEmpty }
     }
 
     private func add(_ item: ExerciseCatalogItem, setCount: Int, reps: Int, weight: Double, target: String) {
@@ -3729,6 +3993,7 @@ private struct WorkoutOverviewCard: View {
     @EnvironmentObject private var store: WorkoutStore
     @AppStorage(AppLanguage.storageKey) private var appLanguageRawValue = AppLanguage.system.rawValue
     @AppStorage("gympit_trainer_enabled") private var isTrainerEnabled = false
+    @AppStorage(MuscleDistributionMode.storageKey) private var muscleDistributionModeRawValue = MuscleDistributionMode.planned.rawValue
     @State private var isDistributionExpanded = false
 
     var body: some View {
@@ -3770,8 +4035,8 @@ private struct WorkoutOverviewCard: View {
 
                 if isDistributionExpanded {
                     MuscleDistributionView(
-                        distribution: store.plan.muscleProgressDistribution,
-                        showsCompletedProgress: store.plan.isWorkoutStarted
+                        distribution: distribution,
+                        showsCompletedProgress: muscleDistributionMode == .progress
                     )
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
@@ -3834,6 +4099,20 @@ private struct WorkoutOverviewCard: View {
 
     private var progress: Double {
         store.plan.progressFraction
+    }
+
+    private var muscleDistributionMode: MuscleDistributionMode {
+        MuscleDistributionMode.value(for: muscleDistributionModeRawValue)
+    }
+
+    /// "Exercises" counts whole exercises, the other two readings count sets.
+    private var distribution: [(category: DeviceCategory, completedSets: Double, plannedSets: Double)] {
+        switch muscleDistributionMode {
+        case .exercises:
+            return store.plan.muscleExerciseDistribution
+        case .planned, .progress:
+            return store.plan.muscleProgressDistribution
+        }
     }
 
     private var appLanguage: AppLanguage {
@@ -4127,6 +4406,7 @@ private struct RoutineUpdatePrompt: View {
 }
 
 private struct CompletionOverviewPage: View {
+    @EnvironmentObject private var store: WorkoutStore
     @AppStorage(AppLanguage.storageKey) private var appLanguageRawValue = AppLanguage.system.rawValue
     @AppStorage(WeightUnit.storageKey) private var weightUnitRawValue = WeightUnit.kilograms.rawValue
     let session: WorkoutSession
@@ -4151,6 +4431,7 @@ private struct CompletionOverviewPage: View {
                 CompletionMetricRow(icon: "figure.strengthtraining.traditional", title: appLanguage.ui("Übungen"), value: "\(session.exercises.count)")
                 CompletionMetricRow(icon: "repeat", title: appLanguage.ui("Wiederholungen"), value: "\(totalReps)")
                 CompletionMetricRow(icon: "calendar", title: appLanguage.ui("Datum"), value: session.date.formatted(date: .abbreviated, time: .shortened))
+                CompletionMetricRow(icon: "heart.text.square", title: appLanguage.ui("Apple Health"), value: appleHealthStateText(for: session, store: store, language: appLanguage))
             }
         }
     }
@@ -5196,36 +5477,46 @@ private enum ExerciseImageLoader {
 
     /// Bounding box of everything that differs from the top-left pixel, plus a
     /// small margin so the drawing does not touch the edge.
+    ///
+    /// Measured on a downscaled copy. The borders are wide flat areas, so
+    /// finding their edge to the exact pixel is not worth scanning half a
+    /// million of them on the main thread while a screen is being built — the
+    /// box is widened by one sample step afterwards to make up for it.
     private static func contentBounds(of cgImage: CGImage) -> (minX: Int, minY: Int, width: Int, height: Int)? {
         let width = cgImage.width
         let height = cgImage.height
         guard width > 8, height > 8 else { return nil }
 
-        let bytesPerRow = width * 4
-        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
+        let sampleLimit = 128
+        let step = max(1, (max(width, height) + sampleLimit - 1) / sampleLimit)
+        let sampleWidth = max(1, width / step)
+        let sampleHeight = max(1, height / step)
+        let bytesPerRow = sampleWidth * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * sampleHeight)
 
         guard let context = CGContext(
             data: &pixels,
-            width: width,
-            height: height,
+            width: sampleWidth,
+            height: sampleHeight,
             bitsPerComponent: 8,
             bytesPerRow: bytesPerRow,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
 
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        context.interpolationQuality = .low
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleWidth, height: sampleHeight))
 
         let backgroundRed = pixels[0]
         let backgroundGreen = pixels[1]
         let backgroundBlue = pixels[2]
         let tolerance: Int = 12
 
-        var minX = width, minY = height, maxX = -1, maxY = -1
+        var minX = sampleWidth, minY = sampleHeight, maxX = -1, maxY = -1
 
-        for y in 0..<height {
+        for y in 0..<sampleHeight {
             let rowStart = y * bytesPerRow
-            for x in 0..<width {
+            for x in 0..<sampleWidth {
                 let offset = rowStart + x * 4
                 let differs =
                     abs(Int(pixels[offset]) - Int(backgroundRed)) > tolerance ||
@@ -5243,11 +5534,13 @@ private enum ExerciseImageLoader {
 
         guard maxX >= minX, maxY >= minY else { return nil }
 
-        let padding = max(2, min(width, height) / 100)
-        let paddedMinX = max(0, minX - padding)
-        let paddedMinY = max(0, minY - padding)
-        let paddedMaxX = min(width - 1, maxX + padding)
-        let paddedMaxY = min(height - 1, maxY + padding)
+        // Back to full resolution, then outwards by one sample step so the
+        // rounding of the small copy can never cut into the drawing.
+        let padding = step + max(2, min(width, height) / 100)
+        let paddedMinX = max(0, minX * step - padding)
+        let paddedMinY = max(0, minY * step - padding)
+        let paddedMaxX = min(width - 1, (maxX + 1) * step - 1 + padding)
+        let paddedMaxY = min(height - 1, (maxY + 1) * step - 1 + padding)
 
         return (paddedMinX, paddedMinY, paddedMaxX - paddedMinX + 1, paddedMaxY - paddedMinY + 1)
     }
@@ -7165,6 +7458,7 @@ private struct MiniStatTile: View {
 
 private struct MuscleDistributionView: View {
     @AppStorage(AppLanguage.storageKey) private var appLanguageRawValue = AppLanguage.system.rawValue
+    @AppStorage(MuscleDistributionMode.showsZeroSharesKey) private var showsZeroShares = false
     let distribution: [(category: DeviceCategory, completedSets: Double, plannedSets: Double)]
     let showsCompletedProgress: Bool
 
@@ -7174,8 +7468,12 @@ private struct MuscleDistributionView: View {
                 Text(appLanguage.ui("Noch keine Übungen geplant."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            } else if visibleDistribution.isEmpty {
+                Text(appLanguage.ui("Alle Muskelgruppen liegen bei 0 %."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } else {
-                ForEach(distribution, id: \.category.id) { entry in
+                ForEach(visibleDistribution, id: \.category.id) { entry in
                     HStack(spacing: 8) {
                         Label(entry.category.localizedName(language: appLanguage), systemImage: entry.category.iconName)
                             .font(.caption)
@@ -7218,6 +7516,14 @@ private struct MuscleDistributionView: View {
         .padding(.vertical, 6)
     }
 
+    /// A group that shows 0 % says nothing, and before the first set of a
+    /// workout that is every single one of them. They stay hidden until the
+    /// setting asks for them.
+    private var visibleDistribution: [(category: DeviceCategory, completedSets: Double, plannedSets: Double)] {
+        guard !showsZeroShares else { return distribution }
+        return distribution.filter { percent(for: $0) >= 0.05 }
+    }
+
     private var maxPlannedSets: Double {
         max(1, distribution.map { $0.plannedSets }.max() ?? 1)
     }
@@ -7234,13 +7540,20 @@ private struct MuscleDistributionView: View {
         return min(1, max(0, raw))
     }
 
-    private func valueText(for entry: (category: DeviceCategory, completedSets: Double, plannedSets: Double)) -> String {
+    private func percent(for entry: (category: DeviceCategory, completedSets: Double, plannedSets: Double)) -> Double {
         if showsCompletedProgress {
-            let percent = entry.plannedSets > 0 ? entry.completedSets / entry.plannedSets * 100 : 0
-            return "\(formattedSetCount(entry.completedSets))/\(formattedSetCount(entry.plannedSets)) · \(formattedPercent(percent)) %"
+            return entry.plannedSets > 0 ? entry.completedSets / entry.plannedSets * 100 : 0
         }
 
-        return "\(formattedPercent(entry.plannedSets / totalPlannedSets * 100)) %"
+        return entry.plannedSets / totalPlannedSets * 100
+    }
+
+    private func valueText(for entry: (category: DeviceCategory, completedSets: Double, plannedSets: Double)) -> String {
+        if showsCompletedProgress {
+            return "\(formattedSetCount(entry.completedSets))/\(formattedSetCount(entry.plannedSets)) · \(formattedPercent(percent(for: entry))) %"
+        }
+
+        return "\(formattedPercent(percent(for: entry))) %"
     }
 
     private func formattedSetCount(_ value: Double) -> String {
@@ -7326,23 +7639,35 @@ private struct InfoRow: View {
     }
 }
 
+/// The plus used to be a decorative icon, so the one obvious thing to tap on
+/// an empty plan did nothing. It now opens the exercise picker.
 private struct EmptyPlanView: View {
     @AppStorage(AppLanguage.storageKey) private var appLanguageRawValue = AppLanguage.system.rawValue
+    let onAddExercise: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "plus.circle")
-                .font(.largeTitle)
-                .foregroundStyle(Color.accentColor)
-            Text(appLanguage.ui("Noch kein Training zusammengestellt"))
-                .font(.headline)
-            Text(appLanguage.ui("Öffne die Einstellungen und füge Standardgeräte zu deinem Plan hinzu."))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+        Button {
+            Haptics.tap()
+            onAddExercise()
+        } label: {
+            VStack(spacing: 10) {
+                Image(systemName: "plus.circle")
+                    .font(.largeTitle)
+                    .foregroundStyle(Color.accentColor)
+                Text(appLanguage.ui("Noch kein Training zusammengestellt"))
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Text(appLanguage.ui("Tippe hier, um Übungen und Geräte zu deinem Plan hinzuzufügen."))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
+        .buttonStyle(.pressable)
+        .accessibilityLabel(appLanguage.ui("Übung hinzufügen"))
     }
 
     private var appLanguage: AppLanguage {
