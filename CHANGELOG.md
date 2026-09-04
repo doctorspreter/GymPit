@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+All notable changes to GymPit are documented in this file.
+
+## [26.09] - 2026-09-04
 
 ### Added
 
@@ -44,6 +46,23 @@
   `DROPSET`, `FAILURE`). The German words would change with a translation and
   are useless as identifiers.
 
+- **The sport travels as an identifier.** A session now carries
+  `sport_type: "STRENGTH_TRAINING"` beside its name. Without it HealthPit had
+  to read the name back into a sport — which works while it is called
+  "strength_training", but it is guessing, and guessing has already made three
+  sports out of one there.
+- **The past reaches Home Assistant.** After every sync GymPit asks HealthPit
+  to backfill the statistics of the uploaded sessions. Home Assistant cannot
+  backdate the state of a sensor, only its statistics — without that call a
+  chart over a year showed a single session, the last one.
+- Saved workouts can be edited. Open an entry in the history and tap Edit to
+  correct its date, duration, calories, note, exercises, sets, weights, and RPE.
+  The corrected workout replaces the previous one in Apple Health and HealthPit
+  instead of being written a second time.
+- The exercise overview has an Edit button that jumps straight into the
+  exercise and device editor, so a machine's settings can be changed from the
+  screen that opens when an exercise is tapped during a workout.
+
 ### Changed
 
 - **Less work per redraw on the training screen.** A set row compared itself
@@ -72,37 +91,6 @@
   set it — a sensor that always said "4". Only what is actually entered is
   sent now.
 
-### Fixed
-
-- The plus on an empty training plan does something. It was a decorative icon
-  next to "No workout put together yet", so the one obvious thing to tap did
-  nothing; it now opens the exercise picker, and the text below it says so.
-
-All notable changes to GymPit are documented in this file.
-
-## [Unreleased]
-
-### Added
-
-- **The sport travels as an identifier.** A session now carries
-  `sport_type: "STRENGTH_TRAINING"` beside its name. Without it HealthPit had
-  to read the name back into a sport — which works while it is called
-  "strength_training", but it is guessing, and guessing has already made three
-  sports out of one there.
-- **The past reaches Home Assistant.** After every sync GymPit asks HealthPit
-  to backfill the statistics of the uploaded sessions. Home Assistant cannot
-  backdate the state of a sensor, only its statistics — without that call a
-  chart over a year showed a single session, the last one.
-- Saved workouts can be edited. Open an entry in the history and tap Edit to
-  correct its date, duration, calories, note, exercises, sets, weights, and RPE.
-  The corrected workout replaces the previous one in Apple Health and HealthPit
-  instead of being written a second time.
-- The exercise overview has an Edit button that jumps straight into the
-  exercise and device editor, so a machine's settings can be changed from the
-  screen that opens when an exercise is tapped during a workout.
-
-### Changed
-
 - The weight step of an exercise is now typed in as a number instead of being
   picked from a preset list. Steps a gym actually has, such as 1.75 kg, can be
   entered directly. The value is still stored in kilograms and shown in the
@@ -113,6 +101,10 @@ All notable changes to GymPit are documented in this file.
   The German product texts stay in place as the German localization.
 
 ### Fixed
+
+- The plus on an empty training plan does something. It was a decorative icon
+  next to "No workout put together yet", so the one obvious thing to tap did
+  nothing; it now opens the exercise picker, and the text below it says so.
 
 - The progress ring no longer shows a pale dot at the twelve o'clock position.
   Its angular gradient wrapped the full turn, so the seam between its opaque

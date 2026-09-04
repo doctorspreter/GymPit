@@ -1,4 +1,4 @@
-# GymPit 26.08 – Release Guide
+# GymPit 26.09 – Release Guide
 
 ## Already prepared
 
@@ -19,7 +19,9 @@
 - 68 original exercise illustrations.
 - App Store Connect export options in
   `Config/Distribution/AppStoreUpload.plist`.
-- Version `26.08` and build number `2` across all targets.
+- Version `26.09` and build number `1` across all targets. Watch app and
+  Live Activity have to carry the same pair as the iOS app; App Store
+  validation rejects an archive whose embedded bundles differ.
 
 ## One-time Apple account setup
 
@@ -76,7 +78,7 @@ Increase `CURRENT_PROJECT_VERSION` before every upload. Then in Xcode:
 2. Choose **Product > Archive**.
 3. In Organizer, choose **Validate App**, then
    **Distribute App > App Store Connect**.
-4. Assign the processed build to version 26.08 in App Store Connect and test it
+4. Assign the processed build to version 26.09 in App Store Connect and test it
    through TestFlight first.
 
 Alternatively, use the terminal:
@@ -87,13 +89,13 @@ xcodebuild \
   -scheme GymPit \
   -configuration Release \
   -destination 'generic/platform=iOS' \
-  -archivePath Release/Current/GymPit-26.08.xcarchive \
+  -archivePath Release/Current/GymPit-26.09.xcarchive \
   -allowProvisioningUpdates \
   archive
 
 xcodebuild \
   -exportArchive \
-  -archivePath Release/Current/GymPit-26.08.xcarchive \
+  -archivePath Release/Current/GymPit-26.09.xcarchive \
   -exportOptionsPlist Config/Distribution/LocalAppStoreExport.plist \
   -exportPath Release/Current/AppStoreExport \
   -allowProvisioningUpdates
