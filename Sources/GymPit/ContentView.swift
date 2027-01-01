@@ -309,6 +309,37 @@ private extension View {
     }
 }
 
+private extension Date {
+    /// Date text in the language chosen in the app. Plain `formatted` uses the
+    /// device locale and produced mixtures such as "1. Jan 2027 at 18:31".
+    func text(language: AppLanguage, time: Date.FormatStyle.TimeStyle = .omitted) -> String {
+        formatted(Date.FormatStyle(
+            date: .abbreviated,
+            time: time,
+            locale: Locale(identifier: language.localeIdentifier)
+        ))
+    }
+
+    /// "heute", "gestern", "vor 3 Tagen", and a short date after a week.
+    func relativeDayText(language: AppLanguage) -> String {
+        let calendar = Calendar.current
+        let days = calendar.dateComponents(
+            [.day],
+            from: calendar.startOfDay(for: Date()),
+            to: calendar.startOfDay(for: self)
+        ).day ?? 0
+        let locale = Locale(identifier: language.localeIdentifier)
+        guard abs(days) < 7 else {
+            return formatted(.dateTime.day().month(.abbreviated).locale(locale))
+        }
+
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = locale
+        formatter.dateTimeStyle = .named
+        return formatter.localizedString(from: DateComponents(day: days))
+    }
+}
+
 /// Uppercase section label with tracking. The default `Section` header inside a
 /// `Form` is easy to overlook; this makes the page structure readable at a
 /// glance without adding another font size.
@@ -500,8 +531,6 @@ private struct TrainingView: View {
                             .id("trainingTop")
                     }
 
-                    appleHealthHintSection
-
                     if store.plan.exercises.isEmpty {
                         Section {
                             EmptyPlanView {
@@ -509,6 +538,12 @@ private struct TrainingView: View {
                             }
                         }
                     } else if !store.plan.isWorkoutStarted {
+                        // Directly below the overview: starting is what this
+                        // screen is opened for.
+                        Section {
+                            StartTrainingPrompt()
+                        }
+
                         if let session = store.latestCompletedSession {
                             Section {
                                 TrainingSummaryCard(session: session)
@@ -521,9 +556,6 @@ private struct TrainingView: View {
                             }
                         }
 
-                        Section {
-                            StartTrainingPrompt()
-                        }
                     } else {
                         if let activeExercise = store.plan.activeExercise {
                             Section {
@@ -543,6 +575,7 @@ private struct TrainingView: View {
                         completedExercises
                     }
 
+                    appleHealthHintSection
                     manualWorkoutEntrySection
                 }
                 .contentMargins(.top, 4, for: .scrollContent)
@@ -2026,9 +2059,11 @@ private struct HistoryView: View {
     @EnvironmentObject private var store: WorkoutStore
     @AppStorage(AppLanguage.storageKey) private var appLanguageRawValue = AppLanguage.system.rawValue
     @AppStorage("gympit_app_design") private var appDesignRawValue = AppDesign.ocean.rawValue
+    @AppStorage(WeightUnit.storageKey) private var weightUnitRawValue = WeightUnit.kilograms.rawValue
     @State private var isAddingManualWorkout = false
-    @State private var mode: HistoryMode = .graphs
+    @State private var mode: HistoryMode = .overview
     @State private var selectedRoutineID: UUID?
+    @State private var selectedExerciseRoute: HistoryExerciseRoute?
 
     var body: some View {
         let design = AppDesign.value(for: appDesignRawValue)
@@ -2042,10 +2077,28 @@ private struct HistoryView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    // No tile around the control: it already has its own shape.
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
                 }
 
-                if mode == .graphs {
-                    HistoryGraphsSection(selectedRoutineID: $selectedRoutineID)
+                if mode == .overview, !store.history.isEmpty {
+                    Section {
+                        HistoryOverview(
+                            totals: store.sessionTotals,
+                            language: appLanguage,
+                            unit: WeightUnit.value(for: weightUnitRawValue)
+                        )
+                        .equatable()
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
+                } else if mode == .graphs {
+                    HistoryGraphsSection(
+                        selectedRoutineID: $selectedRoutineID,
+                        selectedExerciseRoute: $selectedExerciseRoute
+                    )
                 } else {
                     if store.history.isEmpty {
                         Section {
@@ -2074,7 +2127,13 @@ private struct HistoryView: View {
                     }
                 }
             }
+            .listSectionSpacing(.compact)
             .navigationTitle(appLanguage.ui("Historie"))
+            .navigationDestination(item: $selectedExerciseRoute) { route in
+                if let exercise = exercise(for: route.id) {
+                    ExerciseRecordsView(exercise: exercise)
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     if mode == .trainings {
@@ -2105,6 +2164,13 @@ private struct HistoryView: View {
         AppLanguage.value(for: appLanguageRawValue)
     }
 
+    private func exercise(for id: UUID) -> Exercise? {
+        let selected = store.routines.first { $0.id == selectedRoutineID }
+        return selected?.exercises.first { $0.id == id }
+            ?? store.routines.flatMap(\.exercises).first { $0.id == id }
+            ?? store.plan.exercises.first { $0.id == id }
+    }
+
     private func ensureSelectedRoutine() {
         guard selectedRoutineID == nil || !store.routines.contains(where: { $0.id == selectedRoutineID }) else { return }
         selectedRoutineID = store.routines.first(where: { $0.id == store.defaultRoutineID })?.id ?? store.routines.first?.id ?? store.plan.id
@@ -2112,10 +2178,396 @@ private struct HistoryView: View {
 }
 
 private enum HistoryMode: String, CaseIterable, Identifiable {
-    case graphs = "Graphs"
+    case overview = "Übersicht"
+    case graphs = "Diagramme"
     case trainings = "Trainings"
 
     var id: String { rawValue }
+}
+
+/// What the overview adds up. The raw values are translation keys.
+private enum OverviewMetric: String, CaseIterable, Identifiable {
+    case workouts = "Trainings"
+    case time = "Zeit"
+    case volume = "Volumen"
+    case calories = "Kalorien"
+    case sets = "Sätze"
+    case repetitions = "Wiederholungen"
+
+    var id: String { rawValue }
+
+    var iconName: String {
+        switch self {
+        case .workouts: "figure.strengthtraining.traditional"
+        case .time: "timer"
+        case .volume: "scalemass"
+        case .calories: "flame.fill"
+        case .sets: "checklist"
+        case .repetitions: "repeat"
+        }
+    }
+
+    /// Weights are returned in the unit the user has chosen.
+    func value(for totals: SessionTotals, unit: WeightUnit) -> Double {
+        switch self {
+        case .workouts: 1
+        case .time: totals.minutes
+        case .volume: unit.displayValue(fromKilograms: totals.volumeKilograms)
+        case .calories: Double(totals.calories)
+        case .sets: Double(totals.sets)
+        case .repetitions: Double(totals.repetitions)
+        }
+    }
+
+    /// Divisor and unit that keep a number of this size short: 265,3 t instead
+    /// of 265.300 kg, hours instead of minutes.
+    func scale(for value: Double, unit: WeightUnit) -> (divisor: Double, symbol: String) {
+        switch self {
+        case .time: value >= 120 ? (60, "h") : (1, "min")
+        case .volume: unit == .kilograms && value >= 10_000 ? (1000, "t") : (1, unit.symbol)
+        case .calories: (1, "kcal")
+        case .workouts, .sets, .repetitions: (1, "")
+        }
+    }
+
+    func text(_ value: Double, unit: WeightUnit, language: AppLanguage) -> String {
+        let scale = scale(for: value, unit: unit)
+        return Self.text(value / scale.divisor, symbol: scale.symbol, language: language)
+    }
+
+    static func text(_ value: Double, symbol: String, language: AppLanguage) -> String {
+        let number = value.formatted(
+            .number
+                .precision(.fractionLength(0...(value < 1000 ? 1 : 0)))
+                .locale(Locale(identifier: language.localeIdentifier))
+        )
+        return symbol.isEmpty ? number : "\(number) \(symbol)"
+    }
+}
+
+private enum OverviewRange: String, CaseIterable, Identifiable {
+    case month = "30 Tage"
+    case quarter = "90 Tage"
+    case year = "1 Jahr"
+    case all = "Alle"
+
+    var id: String { rawValue }
+
+    var days: Int? {
+        switch self {
+        case .month: 30
+        case .quarter: 90
+        case .year: 365
+        case .all: nil
+        }
+    }
+}
+
+/// The figures of all workouts together, independent of single exercises. The
+/// tiles show the sums of the period and choose what the chart draws.
+private struct HistoryOverview: View, Equatable {
+    let totals: [SessionTotals]
+    let language: AppLanguage
+    let unit: WeightUnit
+
+    @State private var range: OverviewRange = .quarter
+    @State private var metric: OverviewMetric = .volume
+    /// Start of the tapped bar.
+    @State private var selectedBarID: Date?
+
+    private struct Bar: Identifiable {
+        let interval: DateInterval
+        var value: Double
+        var id: Date { interval.start }
+    }
+
+    /// Lets SwiftUI skip this view while sets are logged on the training tab.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.language == rhs.language && lhs.unit == rhs.unit && lhs.totals == rhs.totals
+    }
+
+    var body: some View {
+        let now = Date()
+        let visible = totals(in: range, endingAt: now)
+
+        VStack(spacing: 12) {
+            Picker(language.ui("Zeitraum"), selection: $range) {
+                ForEach(OverviewRange.allCases) { range in
+                    Text(language.ui(range.rawValue)).tag(range)
+                }
+            }
+            .pickerStyle(.segmented)
+            // The list rounds the corners of this row and would cut into the
+            // control if it sat right at the top.
+            .padding(.top, 10)
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 10), count: 3), spacing: 10) {
+                ForEach(OverviewMetric.allCases) { metric in
+                    tile(for: metric, sum: sum(of: metric, in: visible))
+                }
+            }
+
+            chartCard(visible: visible, now: now)
+        }
+        .onChange(of: range) { _, _ in selectedBarID = nil }
+        .onChange(of: metric) { _, _ in selectedBarID = nil }
+    }
+
+    private func tile(for metric: OverviewMetric, sum: Double) -> some View {
+        let isSelected = metric == self.metric
+
+        return Button {
+            Haptics.tap()
+            self.metric = metric
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Image(systemName: metric.iconName)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tint)
+                    .frame(height: 15)
+                // The caption already says calories, the number alone fits.
+                Text(metric == .calories
+                    ? OverviewMetric.text(sum, symbol: "", language: language)
+                    : metric.text(sum, unit: unit, language: language))
+                    .font(.title3.weight(.bold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text(language.ui(metric.rawValue))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .padding(12)
+            // Full row height, so a shrunken number does not shrink its tile.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(.tint, lineWidth: 2)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func chartCard(visible: [SessionTotals], now: Date) -> some View {
+        let component = barComponent(visible: visible)
+        let bars = bars(from: visible, component: component)
+        let selectedBar = bars.first { $0.id == selectedBarID }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(language.ui(metric.rawValue)) \(language.ui(perText(component)))")
+                    .font(.headline)
+
+                // The selected bar is named here instead of in a label on top
+                // of the chart, where it was cut off near the edges.
+                if let selectedBar {
+                    Text("\(periodText(selectedBar.interval, component: component)): \(metric.text(selectedBar.value, unit: unit, language: language))")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.tint)
+                } else {
+                    Text(averageText(visible: visible, now: now))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .monospacedDigit()
+
+            if visible.isEmpty {
+                Text(language.ui("Keine Trainings in diesem Zeitraum."))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 200)
+            } else {
+                chart(bars: bars, selectedBar: selectedBar, component: component, now: now)
+                    .frame(height: 200)
+            }
+
+            if let change = changeText(visible: visible, now: now) {
+                HStack(spacing: 6) {
+                    Image(systemName: change.icon)
+                        .accessibilityHidden(true)
+                    Text(change.text)
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func chart(bars: [Bar], selectedBar: Bar?, component: Calendar.Component, now: Date) -> some View {
+        let scale = metric.scale(for: bars.map(\.value).max() ?? 0, unit: unit)
+        let locale = Locale(identifier: language.localeIdentifier)
+        let domainStart = range.days.map { interval(containing: now.addingTimeInterval(-Double($0) * 86_400), component: component).start }
+            ?? bars.first?.interval.start ?? now
+        let domainEnd = interval(containing: now, component: component).end
+
+        return Chart(bars) { bar in
+            BarMark(
+                x: .value(language.ui("Datum"), bar.interval.start, unit: component),
+                y: .value(language.ui(metric.rawValue), bar.value / scale.divisor)
+            )
+            .cornerRadius(4)
+            .foregroundStyle(.tint)
+            .opacity(selectedBar == nil || selectedBar?.id == bar.id ? 1 : 0.35)
+        }
+        .chartXScale(domain: domainStart...max(domainEnd, domainStart.addingTimeInterval(86_400)))
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                AxisGridLine()
+                if component == .year {
+                    AxisValueLabel(format: .dateTime.year().locale(locale))
+                } else if component == .month {
+                    AxisValueLabel(format: .dateTime.month(.abbreviated).year(.twoDigits).locale(locale))
+                } else {
+                    AxisValueLabel(format: .dateTime.day().month(.abbreviated).locale(locale))
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(values: .automatic(desiredCount: 4)) { value in
+                AxisGridLine()
+                AxisValueLabel {
+                    if let number = value.as(Double.self) {
+                        Text(OverviewMetric.text(number, symbol: scale.symbol, language: language))
+                    }
+                }
+            }
+        }
+        // `chartXSelection` forgets a short tap as soon as the finger lifts.
+        // The closest bar counts, because the bars of single days are narrow.
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                Rectangle()
+                    .fill(.clear)
+                    .contentShape(Rectangle())
+                    .onTapGesture { location in
+                        guard let plotFrame = proxy.plotFrame,
+                              let date: Date = proxy.value(atX: location.x - geometry[plotFrame].minX) else { return }
+                        func distance(_ bar: Bar) -> TimeInterval {
+                            abs(bar.interval.start.addingTimeInterval(bar.interval.duration / 2).timeIntervalSince(date))
+                        }
+                        let tapped = bars.min { distance($0) < distance($1) }
+                        Haptics.tap()
+                        selectedBarID = tapped?.id == selectedBarID ? nil : tapped?.id
+                    }
+            }
+        }
+    }
+
+    // MARK: Figures
+
+    private func totals(in range: OverviewRange, endingAt end: Date) -> [SessionTotals] {
+        guard let days = range.days else { return totals }
+        let start = end.addingTimeInterval(-Double(days) * 86_400)
+        return totals.filter { $0.date > start && $0.date <= end }
+    }
+
+    private func sum(of metric: OverviewMetric, in totals: [SessionTotals]) -> Double {
+        totals.reduce(0) { $0 + metric.value(for: $1, unit: unit) }
+    }
+
+    /// Bars per day, week, month or year, so there are never too many of them.
+    private func barComponent(visible: [SessionTotals]) -> Calendar.Component {
+        switch range {
+        case .month: return metric == .workouts ? .weekOfYear : .day
+        case .quarter: return .weekOfYear
+        case .year: return .month
+        case .all:
+            guard let first = visible.first?.date, let last = visible.last?.date else { return .month }
+            let days = last.timeIntervalSince(first) / 86_400
+            return days <= 120 ? .weekOfYear : (days <= 1100 ? .month : .year)
+        }
+    }
+
+    private func interval(containing date: Date, component: Calendar.Component) -> DateInterval {
+        Calendar.current.dateInterval(of: component, for: date) ?? DateInterval(start: date, duration: 86_400)
+    }
+
+    /// The totals are sorted by date, so workouts of one bar follow each other.
+    private func bars(from totals: [SessionTotals], component: Calendar.Component) -> [Bar] {
+        var bars: [Bar] = []
+        for entry in totals {
+            let value = metric.value(for: entry, unit: unit)
+            if let last = bars.last, entry.date < last.interval.end {
+                bars[bars.count - 1].value += value
+            } else {
+                bars.append(Bar(interval: interval(containing: entry.date, component: component), value: value))
+            }
+        }
+        return bars
+    }
+
+    private func averageText(visible: [SessionTotals], now: Date) -> String {
+        // Imported workouts can lack a duration or calories. Counting them as
+        // 0 would pull the average down.
+        let values = visible.map { metric.value(for: $0, unit: unit) }.filter { $0 > 0 }
+        guard !values.isEmpty, let first = totals.first?.date else { return language.ui("Noch keine Daten") }
+
+        if metric == .workouts {
+            let daysSinceFirst = now.timeIntervalSince(first) / 86_400
+            let weeks = max(1, min(Double(range.days ?? .max), daysSinceFirst) / 7)
+            return "Ø \(OverviewMetric.text(Double(values.count) / weeks, symbol: "", language: language)) \(language.ui("pro Woche"))"
+        }
+
+        let average = (values.reduce(0, +) / Double(values.count)).rounded()
+        return "Ø \(metric.text(average, unit: unit, language: language)) \(language.ui("pro Training"))"
+    }
+
+    /// Compared with the period of the same length before. Only when the
+    /// history covers that period completely; otherwise every start looks like
+    /// a huge improvement.
+    private func changeText(visible: [SessionTotals], now: Date) -> (text: String, icon: String)? {
+        guard let days = range.days, let first = totals.first?.date else { return nil }
+        let start = now.addingTimeInterval(-Double(days) * 86_400)
+        let previousStart = start.addingTimeInterval(-Double(days) * 86_400)
+        guard first <= previousStart else { return nil }
+
+        let previous = sum(of: metric, in: totals.filter { $0.date > previousStart && $0.date <= start })
+        guard previous > 0 else { return nil }
+
+        let percent = Int(((sum(of: metric, in: visible) / previous - 1) * 100).rounded())
+        let sign = percent > 0 ? "+" : (percent < 0 ? "−" : "±")
+        return (
+            "\(sign)\(abs(percent)) % \(language.ui("zum Zeitraum davor"))",
+            percent > 0 ? "arrow.up.right" : (percent < 0 ? "arrow.down.right" : "equal")
+        )
+    }
+
+    private func perText(_ component: Calendar.Component) -> String {
+        switch component {
+        case .day: "pro Tag"
+        case .weekOfYear: "pro Woche"
+        case .year: "pro Jahr"
+        default: "pro Monat"
+        }
+    }
+
+    private func periodText(_ interval: DateInterval, component: Calendar.Component) -> String {
+        let locale = Locale(identifier: language.localeIdentifier)
+        switch component {
+        case .day:
+            return interval.start.text(language: language)
+        case .weekOfYear:
+            let style = Date.IntervalFormatStyle(locale: locale).day().month(.abbreviated)
+            return style.format(interval.start..<interval.end.addingTimeInterval(-1))
+        case .year:
+            return interval.start.formatted(.dateTime.year().locale(locale))
+        default:
+            return interval.start.formatted(.dateTime.month(.wide).year().locale(locale))
+        }
+    }
 }
 
 private struct HistoryExerciseRoute: Hashable, Identifiable {
@@ -2125,54 +2577,57 @@ private struct HistoryExerciseRoute: Hashable, Identifiable {
 private struct HistoryGraphsSection: View {
     @EnvironmentObject private var store: WorkoutStore
     @AppStorage(AppLanguage.storageKey) private var appLanguageRawValue = AppLanguage.system.rawValue
+    @AppStorage(WeightUnit.storageKey) private var weightUnitRawValue = WeightUnit.kilograms.rawValue
     @Binding var selectedRoutineID: UUID?
-    @State private var selectedExerciseRoute: HistoryExerciseRoute?
+    @Binding var selectedExerciseRoute: HistoryExerciseRoute?
 
     private let columns = [
         GridItem(.adaptive(minimum: 150), spacing: 12)
     ]
 
     var body: some View {
-        Group {
-            if store.routines.count > 1 {
-                Section(appLanguage.ui("Routine")) {
-                    Picker(appLanguage.ui("Routine"), selection: $selectedRoutineID) {
-                        ForEach(store.routines) { routine in
-                            Text(routine.name).tag(Optional(routine.id))
-                        }
-                    }
-                }
-            }
-
-            // The segmented control above already says "Graphs"; a section
-            // header repeating it only cost vertical space.
+        if store.routines.count > 1 {
             Section {
-                if currentRoutine.exercises.isEmpty {
-                    Text(appLanguage.ui("Keine Übungen in dieser Routine."))
-                        .foregroundStyle(.secondary)
-                } else {
-                    LazyVGrid(columns: columns, spacing: 12) {
-                        ForEach(currentRoutine.exercises) { exercise in
-                            Button {
-                                selectedExerciseRoute = HistoryExerciseRoute(id: exercise.id)
-                            } label: {
-                                HistoryExerciseGraphTile(exercise: exercise)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("\(exercise.localizedName(language: appLanguage)) \(appLanguage.ui("Übersicht öffnen"))")
-                        }
+                Picker(appLanguage.ui("Routine"), selection: $selectedRoutineID) {
+                    ForEach(store.routines) { routine in
+                        Text(routine.name).tag(Optional(routine.id))
                     }
-                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
                 }
             }
         }
-        .navigationDestination(item: $selectedExerciseRoute) { route in
-            if let exercise = exercise(for: route.id) {
-                ExerciseRecordsView(exercise: exercise)
+
+        // The segmented control above already says "Diagramme"; a section
+        // header repeating it only cost vertical space.
+        Section {
+            if currentRoutine.exercises.isEmpty {
+                Text(appLanguage.ui("Keine Übungen in dieser Routine."))
+                    .foregroundStyle(.secondary)
             } else {
-                EmptyView()
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(currentRoutine.exercises) { exercise in
+                        Button {
+                            selectedExerciseRoute = HistoryExerciseRoute(id: exercise.id)
+                        } label: {
+                            // The tile gets finished values and compares them.
+                            // It used to read the store itself, so every set
+                            // logged on the training tab redrew all charts
+                            // here, even while this tab was not visible.
+                            HistoryExerciseGraphTile(
+                                name: exercise.localizedName(language: appLanguage),
+                                category: exercise.category,
+                                points: store.trendPoints(for: exercise, scale: .all),
+                                language: appLanguage,
+                                unit: weightUnit
+                            )
+                            .equatable()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(exercise.localizedName(language: appLanguage)) \(appLanguage.ui("Übersicht öffnen"))")
+                    }
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
         }
     }
@@ -2190,28 +2645,42 @@ private struct HistoryGraphsSection: View {
         AppLanguage.value(for: appLanguageRawValue)
     }
 
-    private func exercise(for id: UUID) -> Exercise? {
-        currentRoutine.exercises.first(where: { $0.id == id }) ??
-        store.routines.flatMap(\.exercises).first(where: { $0.id == id })
+    private var weightUnit: WeightUnit {
+        WeightUnit.value(for: weightUnitRawValue)
     }
 }
 
-private struct HistoryExerciseGraphTile: View {
-    @EnvironmentObject private var store: WorkoutStore
-    @AppStorage(AppLanguage.storageKey) private var appLanguageRawValue = AppLanguage.system.rawValue
-    @AppStorage(WeightUnit.storageKey) private var weightUnitRawValue = WeightUnit.kilograms.rawValue
-    let exercise: Exercise
+private struct HistoryExerciseGraphTile: View, Equatable {
+    let name: String
+    let category: DeviceCategory
+    let points: [ExerciseTrendPoint]
+    let language: AppLanguage
+    let unit: WeightUnit
+
+    /// The point of a running workout carries the current time, so comparing
+    /// whole points would never match. The weights are all the tile draws.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.name == rhs.name
+            && lhs.category == rhs.category
+            && lhs.language == rhs.language
+            && lhs.unit == rhs.unit
+            && lhs.points.elementsEqual(rhs.points) { $0.id == $1.id && $0.maxWeight == $1.maxWeight }
+    }
 
     var body: some View {
+        let weights = points.map(\.maxWeight).filter { $0 > 0 }
+        let highest = weights.max()
+        let isAtBest = weights.last.map { abs($0 - (highest ?? 0)) < 0.001 } ?? false
+
         VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                ExerciseArtwork(category: exercise.category, size: 30)
+            HStack(alignment: .top, spacing: 8) {
+                ExerciseArtwork(category: category, size: 30)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(exercise.localizedName(language: appLanguage))
+                    Text(name)
                         .font(.caption.weight(.semibold))
                         .lineLimit(2)
-                    if let latestDateText {
-                        Text(latestDateText)
+                    if let latest = points.last {
+                        Text(latest.date.text(language: language))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
@@ -2220,143 +2689,103 @@ private struct HistoryExerciseGraphTile: View {
                 Spacer(minLength: 0)
             }
 
-            if trendPoints.isEmpty {
+            if points.isEmpty {
                 // The tile used to reserve the chart area and leave it blank,
                 // which read as a rendering bug rather than "no data yet".
                 VStack(spacing: 4) {
                     Image(systemName: "chart.line.uptrend.xyaxis")
                         .font(.title3)
                         .foregroundStyle(.tertiary)
-                    Text(appLanguage.ui("Noch keine Daten"))
+                    Text(language.ui("Noch keine Daten"))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Chart(trendPoints) { point in
-                    // Only once there is a shape worth filling. With two nearly
-                    // equal values the area is just a solid block across the
-                    // whole tile and says nothing.
-                    if trendPoints.count > 3 {
-                        AreaMark(
-                            x: .value("Datum", point.date),
-                            y: .value(appLanguage.ui("Gewicht"), point.maxWeight)
-                        )
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [Color.accentColor.opacity(0.28), Color.accentColor.opacity(0.02)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        // `.monotone` instead of `.catmullRom`: Catmull-Rom
-                        // overshoots between close values, and the filled area
-                        // then spilled out of the tile over its neighbours.
-                        .interpolationMethod(.monotone)
-                    }
-
-                    LineMark(
-                        x: .value("Datum", point.date),
-                        y: .value(appLanguage.ui("Gewicht"), point.maxWeight)
-                    )
-                    .foregroundStyle(Color.accentColor)
-                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                    .interpolationMethod(.monotone)
-
-                    // A single session draws no line at all, so mark the points.
-                    // From a few sessions on the line carries the trend and the
-                    // dots only clutter the small tile.
-                    if trendPoints.count <= 3 {
-                        PointMark(
-                            x: .value("Datum", point.date),
-                            y: .value(appLanguage.ui("Gewicht"), point.maxWeight)
-                        )
-                        .foregroundStyle(Color.accentColor)
-                        .symbolSize(28)
-                    }
-                }
-                .chartXAxis(.hidden)
-                .chartYAxis(.hidden)
-                .chartYScale(domain: chartDomain)
-                .chartPlotStyle { plot in
-                    // Keeps the drawing inside the tile no matter what the
-                    // interpolation does at the edges.
-                    plot.clipped()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
+                TrendSparkline(points: points)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
             HStack(spacing: 6) {
-                GraphTileValue(title: appLanguage.ui("Erster"), value: firstValueText, alignment: .leading)
-                GraphTileValue(title: appLanguage.ui("Höchster"), value: highestValueText, alignment: .center, titleColor: .yellow, valueColor: .yellow)
-                GraphTileValue(title: appLanguage.ui("Letzter"), value: latestValueText, alignment: .trailing, titleColor: latestValueColor, valueColor: latestValueColor)
+                GraphTileValue(title: language.ui("Erster"), value: valueText(weights.first), alignment: .leading)
+                GraphTileValue(title: language.ui("Höchster"), value: valueText(highest), alignment: .center)
+                GraphTileValue(title: language.ui("Letzter"), value: valueText(weights.last), alignment: .trailing, showsTrophy: isAtBest)
             }
         }
         .padding(12)
         .aspectRatio(1, contentMode: .fit)
         .frame(maxWidth: .infinity)
-        .systemSurface(Color(.secondarySystemGroupedBackground), minimum: AppLayout.cornerRadius)
-        .systemSurfaceStroke(Color(.separator).opacity(0.18), lineWidth: 0.75, minimum: AppLayout.cornerRadius)
-    }
-
-    private var trendPoints: [ExerciseTrendPoint] {
-        store.trendPoints(for: exercise, scale: .all)
-    }
-
-    /// A flat series would otherwise be drawn on the very bottom edge of the
-    /// tile. Padding the domain keeps the line inside the visible area.
-    private var chartDomain: ClosedRange<Double> {
-        let values = trendPoints.map(\.maxWeight)
-        let lowest = values.min() ?? 0
-        let highest = values.max() ?? 1
-        let padding = max(1, (highest - lowest) * 0.35)
-        return (lowest - padding)...(highest + padding)
-    }
-
-    private var measuredTrendPoints: [ExerciseTrendPoint] {
-        trendPoints.filter { $0.maxWeight > 0 }
-    }
-
-    private var latestDateText: String? {
-        guard let latest = trendPoints.last else { return nil }
-        return latest.date.formatted(date: .abbreviated, time: .omitted)
-    }
-
-    private var highestValueText: String {
-        valueText(measuredTrendPoints.map(\.maxWeight).max())
-    }
-
-    private var latestValueText: String {
-        valueText(measuredTrendPoints.last?.maxWeight)
-    }
-
-    private var latestValueColor: Color {
-        latestValueIsHighest ? .green : .primary
-    }
-
-    private var latestValueIsHighest: Bool {
-        guard let latest = measuredTrendPoints.last?.maxWeight,
-              let highest = measuredTrendPoints.map(\.maxWeight).max(),
-              latest > 0 else { return false }
-        return abs(latest - highest) < 0.001
-    }
-
-    private var firstValueText: String {
-        valueText(measuredTrendPoints.first?.maxWeight)
+        .systemSurface(Color(.secondarySystemGroupedBackground), minimum: 18)
     }
 
     private func valueText(_ value: Double?) -> String {
         guard let value, value > 0 else { return "-" }
-        return value.formattedWeight(unit: weightUnit)
+        return value.formattedWeight(unit: unit)
+    }
+}
+
+/// The small trend line of a tile. Two paths instead of a full `Chart`: with a
+/// year of workouts, fifteen charts had to lay out thousands of marks each.
+private struct TrendSparkline: View {
+    let points: [ExerciseTrendPoint]
+
+    var body: some View {
+        GeometryReader { proxy in
+            let positions = positions(in: proxy.size)
+
+            if positions.count > 3, let first = positions.first, let last = positions.last {
+                Path { path in
+                    path.move(to: CGPoint(x: first.x, y: proxy.size.height))
+                    positions.forEach { path.addLine(to: $0) }
+                    path.addLine(to: CGPoint(x: last.x, y: proxy.size.height))
+                    path.closeSubpath()
+                }
+                .fill(LinearGradient(
+                    colors: [Color.accentColor.opacity(0.26), Color.accentColor.opacity(0.02)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ))
+            }
+
+            Path { $0.addLines(positions) }
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+
+            // The latest value is always marked. Single sessions draw no line
+            // at all, so with only a few of them every point gets a dot.
+            ForEach(Array(markedPositions(positions).enumerated()), id: \.offset) { _, position in
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 7, height: 7)
+                    .position(position)
+            }
+        }
+        .accessibilityHidden(true)
     }
 
-    private var appLanguage: AppLanguage {
-        AppLanguage.value(for: appLanguageRawValue)
+    private func markedPositions(_ positions: [CGPoint]) -> [CGPoint] {
+        positions.count <= 3 ? positions : Array(positions.suffix(1))
     }
 
-    private var weightUnit: WeightUnit {
-        WeightUnit.value(for: weightUnitRawValue)
+    private func positions(in size: CGSize) -> [CGPoint] {
+        guard let first = points.first, let last = points.last else { return [] }
+
+        // Room for the line width and the dot, so nothing is cut off.
+        let inset: CGFloat = 5
+        let width = max(0, size.width - 2 * inset)
+        let height = max(0, size.height - 2 * inset)
+        let weights = points.map(\.maxWeight)
+        let lowest = weights.min() ?? 0
+        let highest = weights.max() ?? 0
+        // Small changes stay small: the range never gets narrower than 2 kg.
+        let range = max(2, (highest - lowest) * 1.3)
+        let base = (highest + lowest - range) / 2
+        let duration = last.date.timeIntervalSince(first.date)
+
+        return points.map { point in
+            let x = duration > 0 ? point.date.timeIntervalSince(first.date) / duration : 0.5
+            let y = (point.maxWeight - base) / range
+            return CGPoint(x: inset + width * x, y: inset + height * (1 - y))
+        }
     }
 }
 
@@ -2364,8 +2793,7 @@ private struct GraphTileValue: View {
     let title: String
     let value: String
     var alignment: HorizontalAlignment = .leading
-    var titleColor: Color = .secondary
-    var valueColor: Color = .primary
+    var showsTrophy = false
 
     private var frameAlignment: Alignment {
         switch alignment {
@@ -2380,14 +2808,22 @@ private struct GraphTileValue: View {
 
     var body: some View {
         VStack(alignment: alignment, spacing: 1) {
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(titleColor)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
+            HStack(spacing: 2) {
+                // Yellow and green text was hard to read on white. The colour
+                // now sits in the symbol, the numbers keep full contrast.
+                if showsTrophy {
+                    Image(systemName: "trophy.fill")
+                        .foregroundStyle(.orange)
+                        .imageScale(.small)
+                }
+                Text(title)
+                    .foregroundStyle(.secondary)
+            }
+            .font(.caption2)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
             Text(value)
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(valueColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .monospacedDigit()
@@ -3314,7 +3750,7 @@ private struct SessionRow: View {
                         .font(.callout.weight(.semibold))
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(session.date.formatted(date: .abbreviated, time: .shortened))
+                    Text(session.date.text(language: AppLanguage.value(for: appLanguageRawValue), time: .shortened))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
@@ -4003,10 +4439,16 @@ private struct WorkoutOverviewCard: View {
             if !store.plan.isWorkoutStarted {
                 // A plain HStack sizes each tile by its own text, so "Calories"
                 // came out wider than "Sets". A grid splits the row evenly.
+                // Before the start the counters for logged sets and calories
+                // are always 0, so the tiles show what is known already.
                 StatTileRow {
                     MiniStatTile(title: appLanguage.ui("Übungen"), value: "\(store.plan.exercises.count)", icon: "list.bullet")
-                    MiniStatTile(title: appLanguage.ui("Sätze"), value: "\(store.plan.totalCompletedSets)", icon: "checklist")
-                    MiniStatTile(title: appLanguage.ui("Kalorien"), value: "\(store.plan.estimatedCalories)", icon: "flame")
+                    MiniStatTile(title: appLanguage.ui("Dauer"), value: "≈ \(store.expectedDurationMinutes) min", icon: "timer")
+                    if let lastSession = store.lastSession(ofPlanNamed: store.plan.name) {
+                        MiniStatTile(title: appLanguage.ui("Zuletzt"), value: lastSession.date.relativeDayText(language: appLanguage), icon: "calendar")
+                    } else {
+                        MiniStatTile(title: appLanguage.ui("Sätze"), value: "\(plannedSetCount)", icon: "checklist")
+                    }
                 }
             }
 
@@ -4050,15 +4492,17 @@ private struct WorkoutOverviewCard: View {
 
     private var header: some View {
         HStack(alignment: .center, spacing: 14) {
-            ProgressRing(progress: progress)
+            if store.plan.isWorkoutStarted {
+                ProgressRing(progress: progress)
+            }
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(store.plan.name)
-                    .font(.title3.weight(.bold))
+                    .font(store.plan.isWorkoutStarted ? .title3.weight(.bold) : .title.weight(.bold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
 
-                Text("\(store.plan.progressSummary(language: appLanguage)) · \(store.plan.totalCompletedSets) \(appLanguage.ui("Sätze"))")
+                Text(headerSubtitle)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -4099,6 +4543,23 @@ private struct WorkoutOverviewCard: View {
 
     private var progress: Double {
         store.plan.progressFraction
+    }
+
+    private var plannedSetCount: Int {
+        store.plan.exercises.reduce(0) { $0 + $1.sets.count }
+    }
+
+    /// Progress during a workout, the main muscle groups before it.
+    private var headerSubtitle: String {
+        guard !store.plan.isWorkoutStarted else {
+            return "\(store.plan.progressSummary(language: appLanguage)) · \(store.plan.totalCompletedSets) \(appLanguage.ui("Sätze"))"
+        }
+
+        return store.plan.muscleProgressDistribution
+            .sorted { $0.plannedSets > $1.plannedSets }
+            .prefix(3)
+            .map { $0.category.localizedName(language: appLanguage) }
+            .joined(separator: " · ")
     }
 
     private var muscleDistributionMode: MuscleDistributionMode {
@@ -4232,6 +4693,8 @@ private struct TrainingSummaryCard: View {
             .compactMap { oldSession in
                 oldSession.exercises.first { $0.catalogID == exercise.catalogID }
             }
+        // Same rule as on the completion page.
+        guard !previous.isEmpty else { return [] }
 
         let previousMaxWeight = previous.compactMap(\.maximumWeight).max() ?? 0
         let previousVolume = previous.map(\.volume).max() ?? 0
@@ -4284,56 +4747,213 @@ private struct WorkoutCompletionSummaryView: View {
     @AppStorage(WeightUnit.storageKey) private var weightUnitRawValue = WeightUnit.kilograms.rawValue
     let session: WorkoutSession
 
+    /// One page instead of three to swipe through. The first of them was half
+    /// empty while the records were hidden on the last.
     var body: some View {
-        ZStack {
-            currentDesign.pageBackground.ignoresSafeArea()
+        let previous = store.lastSession(ofPlanNamed: session.planName, before: session)
+        let achievements = CompletionAchievement.build(for: session, history: store.history, language: appLanguage, weightUnit: weightUnit)
 
-            VStack(spacing: 0) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(appLanguage.ui("Training abgeschlossen"))
-                            .font(.title2.bold())
-                        Text(session.planName)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer()
-
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.headline.weight(.semibold))
-                            .frame(width: 42, height: 42)
-                    }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel(appLanguage.ui("Schließen"))
-                }
-                .padding(.horizontal, 18)
-                .padding(.top, 18)
-                .padding(.bottom, 10)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                hero(previous: previous)
 
                 if store.hasPendingRoutineChanges {
                     RoutineUpdatePrompt()
-                        .padding(.horizontal, 18)
-                        .padding(.bottom, 10)
                 }
 
-                TabView {
-                    CompletionOverviewPage(session: session)
-                    CompletionHighlightsPage(session: session)
-                    if !achievements.isEmpty {
-                        CompletionAchievementsPage(achievements: achievements)
+                statTiles(previous: previous)
+
+                if !achievements.isEmpty {
+                    section(title: appLanguage.ui("Neue Rekorde"), icon: "trophy.fill", tint: .orange) {
+                        ForEach(achievements) { achievement in
+                            CompletionRow(
+                                icon: achievement.icon,
+                                tint: .orange,
+                                title: achievement.title,
+                                subtitle: achievement.subtitle,
+                                value: achievement.value
+                            )
+                        }
                     }
                 }
-                .tabViewStyle(.page(indexDisplayMode: .automatic))
+
+                section(title: appLanguage.ui("Übungen"), icon: "dumbbell.fill", tint: currentDesign.accentColor) {
+                    ForEach(session.exercises) { exercise in
+                        CompletionRow(
+                            title: exercise.localizedName(language: appLanguage),
+                            subtitle: exerciseSubtitle(exercise),
+                            value: exercise.volume > 0 ? exercise.volume.formattedWeight(unit: weightUnit) : "–"
+                        )
+                    }
+                }
+
+                section(title: appLanguage.ui("Highlights"), icon: "sparkles", tint: currentDesign.accentColor) {
+                    CompletionRow(title: appLanguage.ui("Schwerster Satz"), subtitle: heaviestSet?.name, value: heaviestSet?.value ?? "-")
+                    CompletionRow(title: appLanguage.ui("Wiederholungen"), value: "\(totalReps)")
+                    CompletionRow(title: appLanguage.ui("Ø Gewicht pro Wiederholung"), value: averageWeightText)
+                    CompletionRow(title: appLanguage.ui("Apple Health"), value: appleHealthStateText(for: session, store: store, language: appLanguage))
+                }
             }
+            .padding(18)
+            .frame(maxWidth: 620)
+            .frame(maxWidth: .infinity)
+        }
+        .background(currentDesign.pageBackground.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom) {
+            Button {
+                Haptics.tap()
+                dismiss()
+            } label: {
+                Text(appLanguage.ui("Fertig"))
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: 620)
+                    .frame(height: 52)
+                    .background(currentDesign.accentColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(.pressable)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .background(currentDesign.pageBackground.ignoresSafeArea())
+        }
+        .tint(currentDesign.accentColor)
+    }
+
+    private func hero(previous: WorkoutSession?) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: "checkmark")
+                .font(.system(size: 26, weight: .heavy))
+                .foregroundStyle(.white)
+                .frame(width: 60, height: 60)
+                .background(Color.green.gradient, in: Circle())
+                .padding(.bottom, 4)
+                .accessibilityHidden(true)
+
+            Text(appLanguage.ui("Training abgeschlossen"))
+                .font(.title2.bold())
+                .multilineTextAlignment(.center)
+            Text("\(session.planName) · \(session.date.text(language: appLanguage, time: .shortened))")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+
+            Text(session.totalVolume.formattedWeight(unit: weightUnit))
+                .font(.system(size: 50, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .padding(.top, 12)
+            Text(appLanguage.ui("Volumen"))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            if let previous {
+                volumeComparison(with: previous)
+                    .padding(.top, 6)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 14)
+    }
+
+    /// Only an increase is coloured. A lighter day is not a mistake and should
+    /// not be shown as one.
+    private func volumeComparison(with previous: WorkoutSession) -> some View {
+        let difference = session.totalVolume - previous.totalVolume
+        let isSame = abs(difference) < 0.05
+        let text = isSame
+            ? appLanguage.ui("wie beim letzten Mal")
+            : "\(signed(difference, text: abs(difference).formattedWeight(unit: weightUnit))) \(appLanguage.ui("zum letzten Mal"))"
+
+        return Label(text, systemImage: isSame ? "equal" : (difference > 0 ? "arrow.up.right" : "arrow.down.right"))
+            .font(.footnote.weight(.semibold))
+            .monospacedDigit()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(difference > 0 && !isSame ? Color.green.opacity(0.20) : Color.primary.opacity(0.07), in: Capsule())
+    }
+
+    private func statTiles(previous: WorkoutSession?) -> some View {
+        let minutes = Int(session.durationMinutes.rounded())
+
+        return HStack(spacing: 10) {
+            CompletionStatTile(
+                icon: "timer",
+                value: "\(minutes) min",
+                title: appLanguage.ui("Zeit"),
+                difference: previous.map { differenceText(minutes - Int($0.durationMinutes.rounded())) }
+            )
+            CompletionStatTile(
+                icon: "checklist",
+                value: "\(session.totalSets)",
+                title: appLanguage.ui("Sätze"),
+                difference: previous.map { differenceText(session.totalSets - $0.totalSets) }
+            )
+            CompletionStatTile(
+                icon: "flame.fill",
+                value: "\(session.calories)",
+                title: appLanguage.ui("Kalorien"),
+                difference: previous.map { differenceText(session.calories - $0.calories) }
+            )
         }
     }
 
-    private var achievements: [CompletionAchievement] {
-        CompletionAchievement.build(for: session, history: store.history, language: appLanguage, weightUnit: weightUnit)
+    private func section<Rows: View>(
+        title: String,
+        icon: String,
+        tint: Color,
+        @ViewBuilder rows: () -> Rows
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label {
+                Text(title)
+            } icon: {
+                Image(systemName: icon)
+                    .foregroundStyle(tint)
+            }
+            .font(.headline)
+            .padding(.leading, 4)
+
+            VStack(spacing: 0) {
+                rows()
+            }
+            .padding(.vertical, 4)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+    }
+
+    private func signed(_ difference: Double, text: String) -> String {
+        "\(difference > 0 ? "+" : "−")\(text)"
+    }
+
+    private func differenceText(_ difference: Int) -> String {
+        difference == 0 ? "±0" : signed(Double(difference), text: "\(abs(difference))")
+    }
+
+    private func exerciseSubtitle(_ exercise: WorkoutSessionExercise) -> String {
+        let sets = "\(exercise.sets.count) \(exercise.sets.count == 1 ? appLanguage.ui("Satz") : appLanguage.ui("Sätze"))"
+        // Cardio and bodyweight exercises have no weight to show.
+        guard let weight = exercise.maximumWeight, weight > 0 else { return sets }
+        return "\(sets) · max. \(weight.formattedWeight(unit: weightUnit))"
+    }
+
+    private var totalReps: Int {
+        session.exercises.flatMap(\.sets).reduce(0) { $0 + $1.repetitions }
+    }
+
+    private var heaviestSet: (name: String, value: String)? {
+        let entries = session.exercises.flatMap { exercise in exercise.sets.map { (exercise, $0) } }
+        guard let best = entries.max(by: { $0.1.weightKilograms < $1.1.weightKilograms }) else { return nil }
+        return (
+            best.0.localizedName(language: appLanguage),
+            "\(best.1.repetitions) x \(best.1.weightKilograms.formattedWeight(unit: weightUnit))"
+        )
+    }
+
+    private var averageWeightText: String {
+        guard totalReps > 0 else { return "-" }
+        return (session.totalVolume / Double(totalReps)).formattedWeight(unit: weightUnit)
     }
 
     private var appLanguage: AppLanguage {
@@ -4346,6 +4966,84 @@ private struct WorkoutCompletionSummaryView: View {
 
     private var weightUnit: WeightUnit {
         WeightUnit.value(for: weightUnitRawValue)
+    }
+}
+
+private struct CompletionStatTile: View {
+    let icon: String
+    let value: String
+    let title: String
+    /// Compared with the previous workout of the same routine.
+    let difference: String?
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.footnote.weight(.semibold))
+                // `Color.accentColor` ignores the chosen app colour in a sheet.
+                .foregroundStyle(.tint)
+                .frame(height: 16)
+            Text(value)
+                .font(.title2.weight(.bold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            if let difference {
+                Text(difference)
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 12)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct CompletionRow: View {
+    var icon: String?
+    var tint: Color = .accentColor
+    let title: String
+    var subtitle: String?
+    let value: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let icon {
+                Image(systemName: icon)
+                    .foregroundStyle(tint)
+                    .frame(width: 24)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+
+            Spacer(minLength: 10)
+
+            Text(value)
+                .font(.subheadline.weight(.semibold))
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -4405,196 +5103,11 @@ private struct RoutineUpdatePrompt: View {
     }
 }
 
-private struct CompletionOverviewPage: View {
-    @EnvironmentObject private var store: WorkoutStore
-    @AppStorage(AppLanguage.storageKey) private var appLanguageRawValue = AppLanguage.system.rawValue
-    @AppStorage(WeightUnit.storageKey) private var weightUnitRawValue = WeightUnit.kilograms.rawValue
-    let session: WorkoutSession
-
-    var body: some View {
-        CompletionPage {
-            VStack(alignment: .leading, spacing: 16) {
-                Label(appLanguage.ui("Übersicht"), systemImage: "chart.bar.fill")
-                    .font(.title3.bold())
-
-                VStack(spacing: 8) {
-                    HStack(spacing: 8) {
-                        StatTile(title: appLanguage.ui("Volumen"), value: session.totalVolume.formattedWeight(unit: weightUnit), icon: "scalemass")
-                        StatTile(title: appLanguage.ui("Sätze"), value: "\(session.totalSets)", icon: "checklist")
-                    }
-                    HStack(spacing: 8) {
-                        StatTile(title: appLanguage.ui("Zeit"), value: "\(Int(session.durationMinutes.rounded())) min", icon: "timer")
-                        StatTile(title: appLanguage.ui("Kalorien"), value: "\(session.calories)", icon: "flame.fill")
-                    }
-                }
-
-                CompletionMetricRow(icon: "figure.strengthtraining.traditional", title: appLanguage.ui("Übungen"), value: "\(session.exercises.count)")
-                CompletionMetricRow(icon: "repeat", title: appLanguage.ui("Wiederholungen"), value: "\(totalReps)")
-                CompletionMetricRow(icon: "calendar", title: appLanguage.ui("Datum"), value: session.date.formatted(date: .abbreviated, time: .shortened))
-                CompletionMetricRow(icon: "heart.text.square", title: appLanguage.ui("Apple Health"), value: appleHealthStateText(for: session, store: store, language: appLanguage))
-            }
-        }
-    }
-
-    private var totalReps: Int {
-        session.exercises.flatMap(\.sets).reduce(0) { $0 + $1.repetitions }
-    }
-
-    private var appLanguage: AppLanguage {
-        AppLanguage.value(for: appLanguageRawValue)
-    }
-
-    private var weightUnit: WeightUnit {
-        WeightUnit.value(for: weightUnitRawValue)
-    }
-}
-
-private struct CompletionHighlightsPage: View {
-    @AppStorage(AppLanguage.storageKey) private var appLanguageRawValue = AppLanguage.system.rawValue
-    @AppStorage(WeightUnit.storageKey) private var weightUnitRawValue = WeightUnit.kilograms.rawValue
-    let session: WorkoutSession
-
-    var body: some View {
-        CompletionPage {
-            VStack(alignment: .leading, spacing: 16) {
-                Label(appLanguage.ui("Highlights"), systemImage: "sparkles")
-                    .font(.title3.bold())
-
-                CompletionMetricRow(icon: "dumbbell.fill", title: appLanguage.ui("Schwerster Satz"), value: heaviestSetText)
-                CompletionMetricRow(icon: "scalemass.fill", title: appLanguage.ui("Meistes Volumen"), value: topVolumeExerciseText)
-                CompletionMetricRow(icon: "number", title: appLanguage.ui("Ø Gewicht pro Wiederholung"), value: averageWeightText)
-
-                if let bestSet = bestSetVolume {
-                    CompletionMetricRow(icon: "chart.line.uptrend.xyaxis", title: appLanguage.ui("Bestes Satzvolumen"), value: bestSet.formattedWeight(unit: weightUnit))
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(appLanguage.ui("Übungen"))
-                        .font(.headline)
-                    ForEach(session.exercises.prefix(6)) { exercise in
-                        HStack {
-                            Text(exercise.localizedName(language: appLanguage))
-                                .lineLimit(1)
-                            Spacer()
-                            Text(exercise.volume.formattedWeight(unit: weightUnit))
-                                .font(.subheadline.weight(.semibold))
-                                .monospacedDigit()
-                        }
-                        .font(.subheadline)
-                    }
-                }
-                .padding(14)
-                .themedCard()
-            }
-        }
-    }
-
-    private var heaviestSetText: String {
-        guard let entry = session.exercises.compactMap({ exercise in
-            exercise.sets.max(by: { $0.weightKilograms < $1.weightKilograms }).map { (exercise, $0) }
-        }).max(by: { $0.1.weightKilograms < $1.1.weightKilograms }) else { return "-" }
-        let name = entry.0.localizedName(language: appLanguage)
-        let weight = entry.1.weightKilograms.formattedWeight(unit: weightUnit)
-        return "\(name) · \(entry.1.repetitions) x \(weight)"
-    }
-
-    private var topVolumeExerciseText: String {
-        guard let exercise = session.exercises.max(by: { $0.volume < $1.volume }) else { return "-" }
-        return "\(exercise.localizedName(language: appLanguage)) · \(exercise.volume.formattedWeight(unit: weightUnit))"
-    }
-
-    private var averageWeightText: String {
-        let totalReps = session.exercises.flatMap(\.sets).reduce(0) { $0 + $1.repetitions }
-        guard totalReps > 0 else { return "-" }
-        return (session.totalVolume / Double(totalReps)).formattedWeight(unit: weightUnit)
-    }
-
-    private var bestSetVolume: Double? {
-        session.exercises.flatMap(\.sets)
-            .map { Double($0.repetitions) * $0.weightKilograms }.max()
-    }
-
-    private var appLanguage: AppLanguage {
-        AppLanguage.value(for: appLanguageRawValue)
-    }
-
-    private var weightUnit: WeightUnit {
-        WeightUnit.value(for: weightUnitRawValue)
-    }
-}
-
-private struct CompletionAchievementsPage: View {
-    @AppStorage(AppLanguage.storageKey) private var appLanguageRawValue = AppLanguage.system.rawValue
-    let achievements: [CompletionAchievement]
-
-    var body: some View {
-        CompletionPage {
-            VStack(alignment: .leading, spacing: 16) {
-                Label(appLanguage.ui("Erfolge"), systemImage: "trophy.fill")
-                    .font(.title3.bold())
-
-                ForEach(achievements) { achievement in
-                    CompletionMetricRow(icon: achievement.icon, title: achievement.title, value: achievement.value)
-                }
-            }
-        }
-    }
-
-    private var appLanguage: AppLanguage {
-        AppLanguage.value(for: appLanguageRawValue)
-    }
-}
-
-private struct CompletionPage<Content: View>: View {
-    let content: Content
-
-    init(@ViewBuilder content: () -> Content) {
-        self.content = content()
-    }
-
-    var body: some View {
-        ScrollView {
-            content
-                .padding(18)
-                .frame(maxWidth: 620, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(.bottom, 46)
-        }
-    }
-}
-
-private struct CompletionMetricRow: View {
-    let icon: String
-    let title: String
-    let value: String
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.headline)
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 28, height: 28)
-
-            Text(title)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            Spacer(minLength: 10)
-
-            Text(value)
-                .font(.subheadline.weight(.semibold))
-                .multilineTextAlignment(.trailing)
-                .monospacedDigit()
-        }
-        .padding(14)
-        .themedCard()
-    }
-}
-
 private struct CompletionAchievement: Identifiable {
     let id = UUID()
     let icon: String
     let title: String
+    var subtitle: String?
     let value: String
 
     static func build(for session: WorkoutSession, history: [WorkoutSession], language: AppLanguage, weightUnit: WeightUnit) -> [CompletionAchievement] {
@@ -4628,13 +5141,17 @@ private struct CompletionAchievement: Identifiable {
             let previous = previousSessions.compactMap { oldSession in
                 oldSession.exercises.first { $0.catalogID == exercise.catalogID }
             }
+            // The first time an exercise is done there is nothing to beat yet.
+            guard !previous.isEmpty else { continue }
+
             let previousMaxWeight = previous.compactMap(\.maximumWeight).max() ?? 0
             let currentMaxWeight = exercise.maximumWeight ?? 0
             if currentMaxWeight > previousMaxWeight && currentMaxWeight > 0 {
                 achievements.append(
                     CompletionAchievement(
                         icon: "trophy.fill",
-                        title: "\(language.ui("Höchstes Gewicht")) · \(exercise.localizedName(language: language))",
+                        title: exercise.localizedName(language: language),
+                        subtitle: language.ui("Höchstes Gewicht"),
                         value: currentMaxWeight.formattedWeight(unit: weightUnit)
                     )
                 )
@@ -4645,7 +5162,8 @@ private struct CompletionAchievement: Identifiable {
                 achievements.append(
                     CompletionAchievement(
                         icon: "chart.line.uptrend.xyaxis",
-                        title: "\(language.ui("Übungsvolumen")) · \(exercise.localizedName(language: language))",
+                        title: exercise.localizedName(language: language),
+                        subtitle: language.ui("Übungsvolumen"),
                         value: exercise.volume.formattedWeight(unit: weightUnit)
                     )
                 )
@@ -4664,11 +5182,24 @@ private struct StartTrainingPrompt: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(appLanguage.ui("Training bereit"), systemImage: "play.circle.fill")
-                .font(.headline)
-            Text(appLanguage.ui("Starte dein Training. Danach erscheint die erste Übung oben und du kannst offene Übungen durch Antippen wechseln."))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            Button {
+                Haptics.success()
+                withAnimation(AppMotion.expand) { store.startWorkout() }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "play.fill")
+                        .accessibilityHidden(true)
+                    Text(appLanguage.ui("Training starten"))
+                        .font(.headline)
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 52)
+                .systemSurface(currentDesign.accentGradient, minimum: AppLayout.compactCornerRadius)
+                .shadow(color: Color.accentColor.opacity(0.35), radius: 10, y: 4)
+            }
+            .buttonStyle(.pressable)
 
             // The old label stacked an icon-and-title Label above a caption, so
             // the text ended up cramped next to the switch and truncated.
@@ -4697,26 +5228,7 @@ private struct StartTrainingPrompt: View {
                     .labelsHidden()
                     .tint(Color.accentColor)
             }
-            .padding(.vertical, 4)
-
-            Button {
-                Haptics.success()
-                withAnimation(AppMotion.expand) { store.startWorkout() }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "play.fill")
-                        .accessibilityHidden(true)
-                    Text(appLanguage.ui("Training starten"))
-                        .font(.headline)
-                        .lineLimit(1)
-                }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 52)
-                .systemSurface(currentDesign.accentGradient, minimum: AppLayout.compactCornerRadius)
-                .shadow(color: Color.accentColor.opacity(0.35), radius: 10, y: 4)
-            }
-            .buttonStyle(.pressable)
+            .padding(.top, 4)
         }
         // No own card background: the Form section already draws one.
         .padding(.vertical, 6)
@@ -5136,6 +5648,10 @@ private struct ExerciseRecordsView: View {
     @State private var isEditingExercise = false
 
     var body: some View {
+        // Read once per redraw. The chart asks for them for every single mark.
+        let trendPoints = self.trendPoints
+        let selectedTrendPoint = selectedTrendPoint(in: trendPoints)
+
         List {
             ExerciseDetailArtwork(exercise: currentExercise)
                 .listRowInsets(EdgeInsets())
@@ -5244,6 +5760,7 @@ private struct ExerciseRecordsView: View {
         }
         .navigationTitle(exercise.localizedName(language: appLanguage))
         .navigationBarTitleDisplayMode(.inline)
+        .themedPageBackground()
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 // Only offered while the exercise is really part of the open
@@ -5282,9 +5799,9 @@ private struct ExerciseRecordsView: View {
         store.trendPoints(for: currentExercise, scale: scale)
     }
 
-    private var selectedTrendPoint: ExerciseTrendPoint? {
+    private func selectedTrendPoint(in points: [ExerciseTrendPoint]) -> ExerciseTrendPoint? {
         guard let selectedChartDate else { return nil }
-        return trendPoints.min {
+        return points.min {
             abs($0.date.timeIntervalSince(selectedChartDate)) < abs($1.date.timeIntervalSince(selectedChartDate))
         }
     }

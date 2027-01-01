@@ -1041,6 +1041,29 @@ struct PersonalRecordFlags: Equatable {
     }
 }
 
+/// The sums of one stored workout, across all of its exercises.
+struct SessionTotals: Identifiable, Equatable {
+    let id: UUID
+    let date: Date
+    let minutes: Double
+    let volumeKilograms: Double
+    let calories: Int
+    let sets: Int
+    let repetitions: Int
+
+    init(session: WorkoutSession) {
+        id = session.id
+        date = session.date
+        minutes = session.durationMinutes
+        volumeKilograms = session.totalVolume
+        calories = session.calories
+        sets = session.totalSets
+        repetitions = session.exercises.reduce(0) { total, exercise in
+            exercise.sets.reduce(total) { $0 + $1.repetitions }
+        }
+    }
+}
+
 enum RecordTimeScale: String, CaseIterable, Identifiable {
     case thirtyDays = "30 Tage"
     case ninetyDays = "90 Tage"

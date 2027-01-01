@@ -2,6 +2,44 @@
 
 All notable changes to GymPit are documented in this file.
 
+## [27.01] - 2027-01-01
+
+### Added
+
+- **An overview of all workouts.** The history has a new first tab that adds up
+  workouts, time, volume, calories, sets and repetitions across every exercise
+  and routine. Tapping a figure shows it as a bar chart; tapping a bar shows
+  its value. The period is 30 days, 90 days, one year or everything, with the
+  average per workout and the change from the period before.
+- **The summary after a workout compares with the last time.** It names the
+  difference in volume, time, sets and calories to the previous workout of the
+  same routine.
+
+### Changed
+
+- **The summary after a workout is one page.** It used to be three pages to
+  swipe through, with the new records on the last one. Volume is now at the
+  top, followed by the records and all exercises.
+- **The training screen starts with the start button.** Before a workout it
+  shows the expected duration and the last workout instead of counters that are
+  always 0 at that point. The duration is the average of the last five workouts
+  of the routine.
+- The history tiles sit directly on the page, and their values are no longer
+  yellow or green text on white. A small trophy marks an exercise whose latest
+  weight is also its highest.
+- An exercise done for the first time no longer counts as a record.
+- "Graphs" is now called "Charts", and the exercise details use the same
+  background as the rest of the app.
+
+### Fixed
+
+- **Logging a set no longer stalls.** Once the history had been opened, its
+  charts kept running in the background: every logged set redrew all of them,
+  and each one searched the whole history many times. The values are now worked
+  out once and kept until the history changes.
+- Dates follow the language chosen in the app. They mixed two languages, as in
+  "1. Jan 2027 at 18:31".
+
 ## [26.09] - 2026-09-04
 
 ### Added

@@ -434,6 +434,8 @@ final class WorkoutStore: ObservableObject {
             saveHistory()
             historicalExercisesCache.removeAll()
             personalRecordBaselineCache.removeAll()
+            trendPointCache.removeAll()
+            sessionTotalsCache = nil
             sortedHistoryCache = nil
         }
     }
@@ -445,6 +447,12 @@ final class WorkoutStore: ObservableObject {
     /// every row walked all its historical sets four times over on every
     /// redraw of the training screen.
     private var personalRecordBaselineCache: [String: PersonalRecordBaseline] = [:]
+    /// The chart points of every exercise over the whole history. The charts
+    /// ask for them again on each redraw, and every request used to walk all
+    /// stored workouts.
+    private var trendPointCache: [String: [ExerciseTrendPoint]] = [:]
+    /// The sums of every stored workout, for the overview in the history.
+    private var sessionTotalsCache: [SessionTotals]?
     /// The history in the order `historicalExercises(for:)` needs it. Sorting
     /// it once beats sorting it again for every exercise on screen.
     private var sortedHistoryCache: [WorkoutSession]?
@@ -1665,23 +1673,10 @@ final class WorkoutStore: ObservableObject {
     }
 
     func trendPoints(for exercise: Exercise, scale: RecordTimeScale) -> [ExerciseTrendPoint] {
-        let cutoff = scale.days.flatMap { Calendar.current.date(byAdding: .day, value: -$0, to: Date()) }
-        var points = history.compactMap { session -> ExerciseTrendPoint? in
-            guard cutoff.map({ session.date >= $0 }) ?? true,
-                  let sessionExercise = session.exercises.first(where: { $0.catalogID == exercise.catalogID }) else {
-                return nil
-            }
-
-            return ExerciseTrendPoint(
-                id: session.id,
-                date: session.date,
-                volume: sessionExercise.volume,
-                maxWeight: sessionExercise.maximumWeight ?? 0,
-                bestSetVolume: sessionExercise.sets
-                    .map { Double($0.repetitions) * $0.weightKilograms }.max() ?? 0
-            )
+        var points = storedTrendPoints(catalogID: exercise.catalogID)
+        if let cutoff = scale.days.flatMap({ Calendar.current.date(byAdding: .day, value: -$0, to: Date()) }) {
+            points.removeAll { $0.date < cutoff }
         }
-        .sorted { $0.date < $1.date }
 
         if exercise.completedSetsCount > 0 {
             points.append(
@@ -1696,6 +1691,69 @@ final class WorkoutStore: ObservableObject {
         }
 
         return points
+    }
+
+    /// The stored part of a trend, oldest first. Kept until the history
+    /// changes; the sets of a running workout are added by the caller.
+    private func storedTrendPoints(catalogID: String) -> [ExerciseTrendPoint] {
+        if let cached = trendPointCache[catalogID] {
+            return cached
+        }
+
+        let points = sortedHistory.compactMap { session -> ExerciseTrendPoint? in
+            guard let sessionExercise = session.exercises.first(where: { $0.catalogID == catalogID }) else {
+                return nil
+            }
+
+            return ExerciseTrendPoint(
+                id: session.id,
+                date: session.date,
+                volume: sessionExercise.volume,
+                maxWeight: sessionExercise.maximumWeight ?? 0,
+                bestSetVolume: sessionExercise.sets
+                    .map { Double($0.repetitions) * $0.weightKilograms }.max() ?? 0
+            )
+        }
+
+        trendPointCache[catalogID] = points
+        return points
+    }
+
+    /// One entry per stored workout, oldest first.
+    var sessionTotals: [SessionTotals] {
+        if let sessionTotalsCache {
+            return sessionTotalsCache
+        }
+
+        let totals = history.map(SessionTotals.init(session:)).sorted { $0.date < $1.date }
+        sessionTotalsCache = totals
+        return totals
+    }
+
+    /// The most recent stored workout of a routine, optionally the one before
+    /// a given session. The history is kept newest first.
+    func lastSession(ofPlanNamed planName: String, before session: WorkoutSession? = nil) -> WorkoutSession? {
+        history.first { candidate in
+            guard candidate.planName == planName else { return false }
+            guard let session else { return true }
+            return candidate.id != session.id && candidate.date < session.date
+        }
+    }
+
+    /// How long the routine is going to take: the average of its last five
+    /// workouts, or the estimate from the profile before there are any.
+    var expectedDurationMinutes: Int {
+        let recent = history.lazy
+            .filter { $0.planName == self.plan.name && $0.durationMinutes >= 1 }
+            .prefix(5)
+            .map(\.durationMinutes)
+        if !recent.isEmpty {
+            return Int((recent.reduce(0, +) / Double(recent.count)).rounded())
+        }
+
+        return Int(plan.exercises.reduce(0.0) {
+            $0 + Double($1.sets.count) * plan.profile.minutesPerSet + plan.profile.setupMinutesPerExercise
+        }.rounded())
     }
 
     func personalRecordFlags(for set: ExerciseSet, in exercise: Exercise) -> PersonalRecordFlags {
